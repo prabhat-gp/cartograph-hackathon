@@ -5,6 +5,7 @@ import { buildInventory } from "../src/v2/inventory";
 import { humanize, maskTs } from "../src/v2/inventory/lex";
 import type { Inventory } from "../src/v2/inventory/types";
 import { allSlices, unreached } from "../src/v2/slices";
+import { buildBlueprint } from "../src/v2/blueprint";
 
 const FIXTURES = path.join(__dirname, "fixtures", "v2");
 
@@ -100,6 +101,20 @@ describe("SAP Commerce Accelerator inventory", () => {
     const names = unreached(inv, allSlices(inv)).map((e) => e.name);
     expect(names).not.toContain("VoucherFacade.applyVoucher");
     expect(names).not.toContain("AcmeCartPopulator.populate");
+  });
+
+  it("draws a class-level blueprint: controller boxes carry their endpoints, interfaces fold into implementations", () => {
+    const bp = buildBlueprint(inv);
+    const ctl = bp.nodes.find((n) => n.name === "CartPageController")!;
+    expect(ctl.entries.map((e) => e.http)).toEqual(["GET /cart", "POST /cart/voucher/apply"]);
+    expect(bp.nodes.some((n) => n.kind === "interface" || n.name === "VoucherFacade")).toBe(false);
+    const edge = (a: string, b: string) => bp.edges.some((e) => e.from.endsWith(a) && e.to.endsWith(b));
+    expect(edge("CartPageController", "AcmeCartFacade")).toBe(true);
+    expect(edge("DefaultVoucherService", "DefaultVoucherDao")).toBe(true);
+    expect(edge("cartConverter", "AcmeCartPopulator")).toBe(true);
+    const flow = buildBlueprint(inv, { focus: [ctl.entries[1].id] }).nodes.map((n) => n.name);
+    expect(flow).toEqual(expect.arrayContaining(["CartPageController", "DefaultVoucherFacade", "DefaultVoucherService", "DefaultVoucherDao"]));
+    expect(flow).not.toContain("CartCleanupJob");
   });
 });
 

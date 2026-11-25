@@ -264,6 +264,8 @@ function FeatureCard({ f, domain, ctx, op, index, selected, onToggle, domains, e
       {open && <div className="mt-2 border-t border-line pt-2"><EntryList ids={f.entryIds} index={index} ctx={ctx} selected={selected} onToggle={onToggle} /></div>}
       {!f.outOfScope && (
         <div className="mt-2 flex items-center gap-2 border-t border-line pt-2">
+          <button onClick={() => ctx.showOnMap({ feature: f.id })} className="text-[12px] text-muted underline decoration-line-strong underline-offset-2 hover:text-text">Show on map</button>
+          <span className="text-line-strong">·</span>
           {epic ? (
             <button onClick={() => ctx.goTab("backlog")} className="text-[12px] text-muted hover:text-text">Epic · {epic.stories.length} stories · <span className="uppercase">{epic.status}</span> →</button>
           ) : approved ? (

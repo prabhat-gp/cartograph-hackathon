@@ -15,12 +15,14 @@
 //   POST /projects/:key/backlog {op…}      review epics and stories
 //   POST /projects/:key/settings {mode, target}
 //   GET  /projects/:key/export.csv|export.md (?drafts=1)
+//   GET  /projects/:key/blueprint (?entry= | ?feature= | ?domain=)
 import express, { type Request, type Response, type Router } from "express";
 import { resolveRepo } from "../server/repo";
 import { assertPublicRepo, isRemote, localRepoAllowed, takeMapBudget, takeVisitorCall, visitorOf, withCaller } from "../server/security";
 import type { InventoryElement } from "./inventory/types";
 import { excerpts, getJob, runningJob, startAnalyze, startScan, startStories } from "./jobs";
-import { coverage, listProjects, loadInventory, loadProject, saveProject, type Project } from "./project";
+import { buildBlueprint } from "./blueprint";
+import { coverage, findFeature, listProjects, loadInventory, loadProject, saveProject, type Project } from "./project";
 import { ReviewError, applyBacklogOp, applyTreeOp, approveTree, exportBacklog } from "./review";
 import { allSlices, unreached } from "./slices";
 
@@ -164,6 +166,23 @@ export function v2Router(): Router {
     const list = status ? inv.files.filter((f) => f.status === status) : inv.files;
     const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
     res.json({ total: list.length, offset, files: list.slice(offset, offset + 500) });
+  }));
+
+  // The blueprint: everything (most-connected boxes), one entry point's flow, or a feature's.
+  r.get("/projects/:key/blueprint", guard((req, res) => {
+    const p = project(req, res);
+    if (!p) return;
+    const inv = loadInventory(p.key);
+    if (!inv) return fail(res, 404, "No inventory yet");
+    let focus: string[] | undefined;
+    if (req.query.feature) {
+      const hit = findFeature(p, String(req.query.feature));
+      if (!hit) return fail(res, 404, "No such feature");
+      focus = hit.feature.entryIds;
+    } else if (req.query.entry) focus = [String(req.query.entry)];
+    else if (req.query.domain) focus = p.domains.find((d) => d.id === String(req.query.domain))?.features.flatMap((f) => f.entryIds);
+    const limit = Math.min(400, Math.max(20, Number(req.query.limit) || 160));
+    res.json(buildBlueprint(inv, { focus, limit }));
   }));
 
   r.post("/projects/:key/analyze", guard((req, res) => {

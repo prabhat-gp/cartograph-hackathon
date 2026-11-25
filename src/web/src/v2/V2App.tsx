@@ -11,21 +11,23 @@ import { type ProjectPayload, type ProjectSummary, api } from "./api";
 import { Backlog } from "./Backlog";
 import { Features } from "./Features";
 import { Inventory } from "./Inventory";
+import type { MapFocus } from "./Blueprint";
 import { MapTab } from "./MapTab";
 import { ElementDrawer, JobStrip, useJob } from "./parts";
 
 export type Tab = "map" | "inventory" | "features" | "backlog";
-const TABS: { id: Tab; label: string }[] = [
+// The order is the workflow: see the code, let the agents group it, write the backlog.
+const TABS: { id: Tab; label: string; step?: number }[] = [
+  { id: "map", label: "Map", step: 1 },
+  { id: "features", label: "Features", step: 2 },
+  { id: "backlog", label: "Backlog", step: 3 },
   { id: "inventory", label: "Inventory" },
-  { id: "features", label: "Features" },
-  { id: "backlog", label: "Backlog" },
-  { id: "map", label: "Map" },
 ];
 
 function readRoute(): { key: string | null; tab: Tab } {
   const p = new URLSearchParams(location.search);
   const tab = p.get("tab") as Tab | null;
-  return { key: p.get("repo"), tab: tab && TABS.some((t) => t.id === tab) ? tab : "features" };
+  return { key: p.get("repo"), tab: tab && TABS.some((t) => t.id === tab) ? tab : "map" };
 }
 
 function writeRoute(key: string | null, tab: Tab, replace = false) {
@@ -70,7 +72,7 @@ export function V2App({ bridge }: { bridge: Bridge }) {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, [bridge]);
-  const go = useCallback((key: string | null, tab: Tab = "features") => {
+  const go = useCallback((key: string | null, tab: Tab = "map") => {
     writeRoute(key, tab);
     setRoute({ key, tab });
   }, []);
@@ -84,7 +86,7 @@ export function V2App({ bridge }: { bridge: Bridge }) {
   ) : (
     <div className="flex min-h-full flex-col bg-bg">
       <DeskHeader standalone version="v2" actions={themeButton} />
-      <Home onOpen={(key) => go(key, "features")} />
+      <Home onOpen={(key) => go(key, "map")} />
     </div>
   );
 }
@@ -92,7 +94,7 @@ export function V2App({ bridge }: { bridge: Bridge }) {
 // ---------------------------------------------------------------- home
 
 const STEPS = [
-  ["Inventory", "Parsers read every controller, facade, service, DAO, JSP, CMS item, cronjob, React route and component, with the file and line. No AI in this step, so nothing is guessed and nothing is skipped."],
+  ["Map", "Parsers read every controller, facade, service, DAO, JSP, CMS item, cronjob, React route and component, and draw the blueprint: what calls what, with file and line. No AI, so nothing is guessed and nothing is skipped."],
   ["Features", "Agents describe each entry point in business terms and group them into domains and features. You fix the tree: rename, merge, split, move, or mark out of scope."],
   ["Gate", "The tree can only be approved when every entry point sits in a feature. Until then, no stories."],
   ["Backlog", "One click turns a feature into an epic and its stories, citing the real code. You approve, edit or reject each one, then export a Jira-ready CSV."],
@@ -195,6 +197,8 @@ export interface ProjectContext {
   openElement: (id: string) => void;
   toast: (message: string, error?: boolean) => void;
   goTab: (tab: Tab) => void;
+  /** Open the blueprint drawn for one entry point, feature or domain. */
+  showOnMap: (focus: MapFocus) => void;
 }
 
 function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { repoKey: string; tab: Tab; bridge: Bridge; onTab: (t: Tab) => void; onHome: () => void; themeButton: React.ReactNode }) {
@@ -202,6 +206,7 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
   const [error, setError] = useState<string | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [drawer, setDrawer] = useState<string | null>(null);
+  const [mapFocus, setMapFocus] = useState<MapFocus>(null);
   const [toast, setToast] = useState<{ message: string; error: boolean } | null>(null);
   const reload = useCallback(async () => {
     try {
@@ -247,7 +252,7 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
 
   const p = data.project;
   const busy = job?.status === "running";
-  const ctx: ProjectContext = { repoKey, data, reload, runJob, busy, openElement: setDrawer, toast: showToast, goTab: onTab };
+  const ctx: ProjectContext = { repoKey, data, reload, runJob, busy, openElement: setDrawer, toast: showToast, goTab: onTab, showOnMap: (f) => { setMapFocus(f); setDrawer(null); onTab("map"); } };
   const counts: Partial<Record<Tab, string>> = {
     inventory: String(data.summary.stats?.entryPoints ?? ""),
     features: data.coverage ? `${data.coverage.assigned}/${data.coverage.total}` : "",
@@ -263,6 +268,7 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
             {TABS.map((t) => (
               <button key={t.id} onClick={() => onTab(t.id)} aria-current={tab === t.id ? "page" : undefined}
                 className={cn("relative flex h-8 items-center gap-1.5 text-[14px] transition-colors", tab === t.id ? "text-text" : "text-muted hover:text-text")}>
+                {t.step && <span className={cn("font-mono text-[10.5px]", tab === t.id ? "text-accent" : "text-faint")}>{t.step}</span>}
                 {t.label}
                 {counts[t.id] && <span className="font-mono text-[10.5px] text-faint max-sm:hidden">{counts[t.id]}</span>}
                 {tab === t.id && <span className="absolute inset-x-0 -bottom-[13px] h-[2px] bg-accent" />}
@@ -288,13 +294,13 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
         <span className="rounded-[4px] border border-line px-1.5 py-[1px] font-mono text-[10.5px] text-muted max-md:hidden" title={`Scanned ${new Date(p.scannedAt).toLocaleString()}`}>{p.sha.slice(0, 7)}</span>
       </DeskHeader>
       <JobStrip job={job} />
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className={cn("min-h-0 flex-1", tab === "map" ? "overflow-hidden" : "overflow-y-auto")}>
         {tab === "inventory" && <Inventory ctx={ctx} />}
         {tab === "features" && <Features ctx={ctx} />}
         {tab === "backlog" && <Backlog ctx={ctx} />}
-        {tab === "map" && <MapTab ctx={ctx} bridge={bridge} />}
+        {tab === "map" && <MapTab ctx={ctx} bridge={bridge} focus={mapFocus} setFocus={setMapFocus} />}
       </div>
-      {drawer && <ElementDrawer repoKey={repoKey} id={drawer} onOpen={setDrawer} onClose={() => setDrawer(null)} />}
+      {drawer && <ElementDrawer repoKey={repoKey} id={drawer} onOpen={setDrawer} onClose={() => setDrawer(null)} onShowFlow={data.entryIndex.some((e) => e.id === drawer) ? () => ctx.showOnMap({ entry: drawer }) : undefined} />}
       {toast && <div role="status" className={cn("fixed bottom-4 left-1/2 z-[60] max-w-[min(560px,calc(100vw-32px))] -translate-x-1/2 rounded-[4px] px-3 py-2 text-[12.5px] text-white shadow-pop", toast.error ? "bg-danger" : "bg-text text-bg")}>{toast.message}</div>}
     </div>
   );

@@ -8,6 +8,7 @@ import type { CartographGraph } from "../../../shared/graph";
 import type { Bridge } from "../bridge";
 import { Graph, type NodeVisual } from "../Graph";
 import { Button, Card, CodeCite, Eyebrow, KindChip, Spinner } from "../ui";
+import { BlueprintView, type MapFocus } from "./Blueprint";
 import { Empty } from "./parts";
 import type { ProjectContext } from "./V2App";
 
@@ -17,7 +18,28 @@ interface JobLite {
   log: { message: string }[];
 }
 
-export function MapTab({ ctx, bridge }: { ctx: ProjectContext; bridge: Bridge }) {
+/** Step 1: the picture. The code blueprint (instant, from the parsers) or the agents' architecture map. */
+export function MapTab({ ctx, bridge, focus, setFocus }: { ctx: ProjectContext; bridge: Bridge; focus: MapFocus; setFocus: (f: MapFocus) => void }) {
+  const [view, setView] = useState<"blueprint" | "architecture">("blueprint");
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-1 border-b border-line bg-bg px-4 pt-2">
+        {([["blueprint", "Code blueprint"], ["architecture", "Architecture"]] as const).map(([v, label]) => (
+          <button key={v} onClick={() => setView(v)} aria-pressed={view === v}
+            className={view === v ? "rounded-t-[4px] border border-b-0 border-line bg-surface px-3 py-1.5 text-[12.5px] font-medium text-text" : "px-3 py-1.5 text-[12.5px] text-muted hover:text-text"}>
+            {label}
+          </button>
+        ))}
+        <span className="ml-3 pb-1 text-[11.5px] text-faint max-md:hidden">{view === "blueprint" ? "Every controller, facade, service, DAO, page and CMS item, read from the code." : "Services, databases and third parties, drawn by agents."}</span>
+      </div>
+      <div className="min-h-0 flex-1">
+        {view === "blueprint" ? <BlueprintView ctx={ctx} focus={focus} setFocus={setFocus} /> : <ArchitectureView ctx={ctx} bridge={bridge} />}
+      </div>
+    </div>
+  );
+}
+
+function ArchitectureView({ ctx, bridge }: { ctx: ProjectContext; bridge: Bridge }) {
   const repo = ctx.data.project.repo;
   const name = repo.source === "github" ? repo.name : repo.location;
   const [graph, setGraph] = useState<CartographGraph | null | undefined>(undefined);

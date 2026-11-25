@@ -123,7 +123,7 @@ const LINK_WORD: Record<string, [string, string]> = {
 };
 
 /** Right-hand drawer with one element: facts, code, links in and out, and its slice. */
-export function ElementDrawer({ repoKey, id, onOpen, onClose }: { repoKey: string; id: string; onOpen: (id: string) => void; onClose: () => void }) {
+export function ElementDrawer({ repoKey, id, onOpen, onClose, onShowFlow }: { repoKey: string; id: string; onOpen: (id: string) => void; onClose: () => void; onShowFlow?: () => void }) {
   const [data, setData] = useState<ElementPayload | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -160,6 +160,7 @@ export function ElementDrawer({ repoKey, id, onOpen, onClose }: { repoKey: strin
       {el && data && (
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {data.entry?.summary && <p className="m-0 text-[13px] leading-relaxed text-text">{data.entry.summary}</p>}
+          {onShowFlow && <button onClick={onShowFlow} className="rounded-[4px] border border-text bg-surface px-3 py-1.5 text-[12.5px] font-medium text-text shadow-[2px_2px_0_0_var(--text)] hover:bg-accent-soft">Draw this flow on the map →</button>}
           {el.meta && Object.keys(el.meta).length > 0 && (
             <dl className="m-0 grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 text-[12px]">
               {Object.entries(el.meta).filter(([k]) => !["ctor"].includes(k)).map(([k, v]) => (
