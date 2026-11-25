@@ -1,27 +1,25 @@
-// Cartograph V2: break an application into its functionality, then into a
-// backlog a person approves. Four tabs per repository: Map (the V1 map),
-// Inventory (everything the parsers found), Features (the tree and the
-// completeness gate) and Backlog (epics and stories, review and export).
+// Cartograph V2: break an application down for migration. Three steps per
+// repository: Map (the code drawn, searchable), Functionalities (the complete
+// list of what the application does) and Epics (functionalities grouped under
+// areas, approved by a person, then written up as stories for Jira).
 import { ArrowRight, ChevronsUpDown, Moon, RefreshCw, Sun } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import type { Bridge } from "../bridge";
 import { DeskHeader, GithubMark } from "../chrome";
 import { Button, Card, Eyebrow, IconButton, Spinner, ago, cn } from "../ui";
 import { type ProjectPayload, type ProjectSummary, api } from "./api";
-import { Backlog } from "./Backlog";
-import { Features } from "./Features";
-import { Inventory } from "./Inventory";
 import type { MapFocus } from "./Blueprint";
+import { Epics } from "./Epics";
+import { Functionalities } from "./Functionalities";
 import { MapTab } from "./MapTab";
 import { ElementDrawer, JobStrip, useJob } from "./parts";
 
-export type Tab = "map" | "inventory" | "features" | "backlog";
-// The order is the workflow: see the code, let the agents group it, write the backlog.
-const TABS: { id: Tab; label: string; step?: number }[] = [
-  { id: "map", label: "Map", step: 1 },
-  { id: "features", label: "Features", step: 2 },
-  { id: "backlog", label: "Backlog", step: 3 },
-  { id: "inventory", label: "Inventory" },
+export type Tab = "map" | "functionalities" | "epics";
+// The order is the workflow: see the code, list what it does, group and approve.
+const TABS: { id: Tab; label: string }[] = [
+  { id: "map", label: "Map" },
+  { id: "functionalities", label: "Functionalities" },
+  { id: "epics", label: "Epics" },
 ];
 
 function readRoute(): { key: string | null; tab: Tab } {
@@ -94,10 +92,10 @@ export function V2App({ bridge }: { bridge: Bridge }) {
 // ---------------------------------------------------------------- home
 
 const STEPS = [
-  ["Map", "Parsers read every controller, facade, service, DAO, JSP, CMS item, cronjob, React route and component, and draw the blueprint: what calls what, with file and line. No AI, so nothing is guessed and nothing is skipped."],
-  ["Features", "Agents describe each entry point in business terms and group them into domains and features. You fix the tree: rename, merge, split, move, or mark out of scope."],
-  ["Gate", "The tree can only be approved when every entry point sits in a feature. Until then, no stories."],
-  ["Backlog", "One click turns a feature into an epic and its stories, citing the real code. You approve, edit or reject each one, then export a Jira-ready CSV."],
+  ["Map", "Parsers read every controller, service, DAO, JSP, CMS item, cronjob, route and component and draw what calls what, with file and line. No AI, so nothing is guessed and nothing is skipped."],
+  ["Functionalities", "Agents list everything the application does, in business terms, and show which functionalities share code. You rename, merge, split, or leave things out of the migration."],
+  ["Epics", "Agents group the functionalities into epics under areas, with their dependencies and a build order. You move things around and approve each epic."],
+  ["Stories", "An approved epic gets its stories, citing the real code, ready to export to Jira and pull into a sprint."],
 ];
 
 function Home({ onOpen }: { onOpen: (key: string) => void }) {
@@ -125,8 +123,8 @@ function Home({ onOpen }: { onOpen: (key: string) => void }) {
   };
   return (
     <main className="mx-auto w-full max-w-[920px] flex-1 px-6 py-10">
-      <Eyebrow>Cartograph V2 · from code to backlog</Eyebrow>
-      <h1 className="m-0 max-w-[680px] font-serif text-[40px] leading-[1.05] font-normal text-text">Break an application into its functionality, then into stories your team can approve.</h1>
+      <Eyebrow>Cartograph V2 · migration breakdown</Eyebrow>
+      <h1 className="m-0 max-w-[680px] font-serif text-[40px] leading-[1.05] font-normal text-text">Break a large application into its functionalities, group them into epics, and migrate it one epic at a time.</h1>
       <ol className="mt-7 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-4">
         {STEPS.map(([title, text], i) => (
           <li key={title} className="rounded-[6px] border border-line bg-surface p-3.5">
@@ -158,8 +156,8 @@ function Home({ onOpen }: { onOpen: (key: string) => void }) {
         {!projects ? <Spinner /> : projects.length === 0 ? <p className="m-0 text-[13px] text-muted">None yet. Scan one above.</p> : (
           <ul className="m-0 grid list-none gap-3 p-0 sm:grid-cols-2">
             {projects.map((p) => {
-              const c = p.coverage;
-              const pct = c && c.total ? Math.round((c.assigned / c.total) * 100) : 0;
+              const b = p.breakdown;
+              const pct = p.epics ? Math.round((p.approvedEpics / p.epics) * 100) : 0;
               return (
                 <li key={p.key}>
                   <button onClick={() => onOpen(p.key)} className="w-full rounded-[6px] border border-line bg-surface p-4 text-left shadow-card transition-colors hover:border-text">
@@ -169,10 +167,10 @@ function Home({ onOpen }: { onOpen: (key: string) => void }) {
                       <span className="ml-auto shrink-0 font-mono text-[10.5px] text-faint">{ago(p.scannedAt)}</span>
                     </div>
                     <div className="mt-2 flex flex-wrap gap-1">{p.stack.slice(0, 5).map((s) => <span key={s} className="rounded-[3px] bg-surface-3 px-1.5 py-[1px] font-mono text-[10px] text-muted">{s}</span>)}</div>
-                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-3"><div className={cn("h-full", p.approved ? "bg-ok" : "bg-accent")} style={{ width: `${pct}%` }} /></div>
+                    <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-surface-3"><div className="h-full bg-ok" style={{ width: `${pct}%` }} /></div>
                     <div className="mt-1.5 flex justify-between font-mono text-[10.5px] text-muted">
-                      <span>{c ? `${c.assigned}/${c.total} entry points placed` : "Not analyzed"}</span>
-                      <span>{p.approved ? "Tree approved" : ""}{p.epics ? ` · ${p.approvedStories} stories approved` : ""}</span>
+                      <span>{b?.functionalities ? `${b.functionalities} functionalities` : "Not broken down yet"}</span>
+                      <span>{p.epics ? `${p.approvedEpics} of ${p.epics} epics approved` : ""}</span>
                     </div>
                   </button>
                 </li>
@@ -197,7 +195,7 @@ export interface ProjectContext {
   openElement: (id: string) => void;
   toast: (message: string, error?: boolean) => void;
   goTab: (tab: Tab) => void;
-  /** Open the blueprint drawn for one entry point, feature or domain. */
+  /** Open the map drawn for one entry point, functionality, epic or area. */
   showOnMap: (focus: MapFocus) => void;
 }
 
@@ -254,9 +252,8 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
   const busy = job?.status === "running";
   const ctx: ProjectContext = { repoKey, data, reload, runJob, busy, openElement: setDrawer, toast: showToast, goTab: onTab, showOnMap: (f) => { setMapFocus(f); setDrawer(null); onTab("map"); } };
   const counts: Partial<Record<Tab, string>> = {
-    inventory: String(data.summary.stats?.entryPoints ?? ""),
-    features: data.coverage ? `${data.coverage.assigned}/${data.coverage.total}` : "",
-    backlog: p.epics.length ? String(p.epics.reduce((n, e) => n + e.stories.length, 0)) : "",
+    functionalities: data.breakdown.functionalities ? String(data.breakdown.functionalities) : "",
+    epics: p.epics.length ? `${p.epics.filter((e) => e.status === "approved").length}/${p.epics.length}` : "",
   };
   return (
     <div className="flex h-full flex-col bg-bg">
@@ -265,10 +262,10 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
         version="v2"
         center={
           <nav className="flex items-center gap-5 max-md:gap-3" aria-label="V2 sections">
-            {TABS.map((t) => (
+            {TABS.map((t, i) => (
               <button key={t.id} onClick={() => onTab(t.id)} aria-current={tab === t.id ? "page" : undefined}
                 className={cn("relative flex h-8 items-center gap-1.5 text-[14px] transition-colors", tab === t.id ? "text-text" : "text-muted hover:text-text")}>
-                {t.step && <span className={cn("font-mono text-[10.5px]", tab === t.id ? "text-accent" : "text-faint")}>{t.step}</span>}
+                <span className={cn("font-mono text-[10.5px]", tab === t.id ? "text-accent" : "text-faint")}>{i + 1}</span>
                 {t.label}
                 {counts[t.id] && <span className="font-mono text-[10.5px] text-faint max-sm:hidden">{counts[t.id]}</span>}
                 {tab === t.id && <span className="absolute inset-x-0 -bottom-[13px] h-[2px] bg-accent" />}
@@ -295,9 +292,8 @@ function ProjectView({ repoKey, tab, bridge, onTab, onHome, themeButton }: { rep
       </DeskHeader>
       <JobStrip job={job} />
       <div className={cn("min-h-0 flex-1", tab === "map" ? "overflow-hidden" : "overflow-y-auto")}>
-        {tab === "inventory" && <Inventory ctx={ctx} />}
-        {tab === "features" && <Features ctx={ctx} />}
-        {tab === "backlog" && <Backlog ctx={ctx} />}
+        {tab === "functionalities" && <Functionalities ctx={ctx} />}
+        {tab === "epics" && <Epics ctx={ctx} />}
         {tab === "map" && <MapTab ctx={ctx} bridge={bridge} focus={mapFocus} setFocus={setMapFocus} />}
       </div>
       {drawer && <ElementDrawer repoKey={repoKey} id={drawer} onOpen={setDrawer} onClose={() => setDrawer(null)} onShowFlow={data.entryIndex.some((e) => e.id === drawer) ? () => ctx.showOnMap({ entry: drawer }) : undefined} />}

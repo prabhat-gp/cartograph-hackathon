@@ -1,29 +1,28 @@
 // V2 REST API, mounted at /api/v2 on the same router as V1 (so the host,
 // origin, secret-prefix and public-mode rules all apply).
 //
-//   GET  /projects                         every scanned repository
-//   POST /scan            {repo, branch?}  clone + inventory (no model)
-//   GET  /jobs/:id                         job progress
-//   GET  /projects/:key                    project, coverage, entry index
-//   GET  /projects/:key/elements           inventory elements (?kind=&q=&offset=&limit=)
-//   GET  /projects/:key/elements/:id       one element: links, slice, code
-//   GET  /projects/:key/files              files (?status=unread)
-//   POST /projects/:key/analyze {full?}    agents build or extend the feature tree
-//   POST /projects/:key/tree   {op…}       edit the feature tree
-//   POST /projects/:key/approve            pass the completeness gate
-//   POST /projects/:key/stories {featureIds|all, mode, target}
-//   POST /projects/:key/backlog {op…}      review epics and stories
-//   POST /projects/:key/settings {mode, target}
-//   GET  /projects/:key/export.csv|export.md (?drafts=1)
-//   GET  /projects/:key/blueprint (?entry= | ?feature= | ?domain=)
+//   GET  /projects                          every scanned repository
+//   POST /scan             {repo, branch?}  clone + inventory (no model)
+//   GET  /jobs/:id                          job progress
+//   GET  /projects/:key                     breakdown, connections, entry index
+//   GET  /projects/:key/blueprint           the code drawn (?entry= | ?functionality= | ?epic= | ?area=)
+//   GET  /projects/:key/elements            search the inventory (?q=&kind=&view=unreached)
+//   GET  /projects/:key/elements/:id        one element: links, slice, code
+//   GET  /projects/:key/files               files (?status=unread)
+//   POST /projects/:key/analyze {full?}     agents break the application down
+//   POST /projects/:key/edit    {op…}       shape functionalities, epics, areas, stories
+//   POST /projects/:key/target  {target}    the stack being migrated to
+//   POST /projects/:key/stories {epicIds}   Story Writer for approved epics
+//   GET  /projects/:key/export.csv|.md      approved epics (and stories) for Jira
 import express, { type Request, type Response, type Router } from "express";
 import { resolveRepo } from "../server/repo";
 import { assertPublicRepo, isRemote, localRepoAllowed, takeMapBudget, takeVisitorCall, visitorOf, withCaller } from "../server/security";
+import { buildBlueprint } from "./blueprint";
+import { connections } from "./connections";
 import type { InventoryElement } from "./inventory/types";
 import { excerpts, getJob, runningJob, startAnalyze, startScan, startStories } from "./jobs";
-import { buildBlueprint } from "./blueprint";
-import { coverage, findFeature, listProjects, loadInventory, loadProject, saveProject, type Project } from "./project";
-import { ReviewError, applyBacklogOp, applyTreeOp, approveTree, exportBacklog } from "./review";
+import { type Project, breakdown, listProjects, loadInventory, loadProject, saveProject } from "./project";
+import { ReviewError, applyEdit, exportEpics } from "./review";
 import { allSlices, unreached } from "./slices";
 
 function fail(res: Response, status: number, error: string) {
@@ -39,15 +38,22 @@ function limited(req: Request, res: Response, action: string): boolean {
 }
 
 const unreachedCache = new WeakMap<object, InventoryElement[]>();
+const unreachedOf = (inv: NonNullable<ReturnType<typeof loadInventory>>) => {
+  let list = unreachedCache.get(inv);
+  if (!list) unreachedCache.set(inv, (list = unreached(inv, allSlices(inv))));
+  return list;
+};
 
 function summary(p: Project) {
   const inv = loadInventory(p.key);
-  const c = inv ? coverage(p, inv) : undefined;
+  const b = inv ? breakdown(p, inv) : undefined;
   return {
     key: p.key, repo: p.repo, sha: p.sha, scannedAt: p.scannedAt, stack: p.stack, summary: p.summary,
-    stats: inv?.stats, coverage: c && { ...c, unassigned: c.unassigned.length, duplicated: c.duplicated.length },
-    approved: !!p.approval, features: p.domains.reduce((n, d) => n + d.features.length, 0),
-    epics: p.epics.length, approvedStories: p.epics.reduce((n, e) => n + e.stories.filter((s) => s.status === "approved").length, 0),
+    stats: inv?.stats,
+    breakdown: b && { ...b, unplacedEntries: b.unplacedEntries.length, withoutEpic: b.withoutEpic.length },
+    areas: p.areas.length,
+    epics: p.epics.length,
+    approvedEpics: p.epics.filter((e) => e.status === "approved").length,
     job: runningJob(p.key)?.id,
   };
 }
@@ -59,6 +65,11 @@ export function v2Router(): Router {
     const p = loadProject(String(req.params.key));
     if (!p) fail(res, 404, "No V2 project for that repository. Scan it first.");
     return p;
+  };
+  const inventory = (p: Project, res: Response) => {
+    const inv = loadInventory(p.key);
+    if (!inv) fail(res, 404, "No inventory yet. Scan the repository.");
+    return inv;
   };
   const guard = (fn: (req: Request, res: Response) => unknown) => (req: Request, res: Response) =>
     withCaller(req, async () => {
@@ -100,47 +111,52 @@ export function v2Router(): Router {
   r.get("/projects/:key", guard((req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const inv = loadInventory(p.key);
-    const byId = new Map(inv?.elements.map((e) => [e.id, e]) ?? []);
-    const entryIndex = (inv?.entryPoints ?? []).map((id) => {
+    const inv = inventory(p, res);
+    if (!inv) return;
+    const byId = new Map(inv.elements.map((e) => [e.id, e]));
+    const entryIndex = inv.entryPoints.map((id) => {
       const el = byId.get(id)!;
       return { id, kind: el.kind, name: el.name, file: el.file, line: el.line, http: (el.meta?.http as string[] | undefined)?.[0] ?? (el.meta?.path as string | undefined) ?? (el.meta?.schedule as string | undefined) };
     });
-    let orphans = inv ? unreachedCache.get(inv) : undefined;
-    if (inv && !orphans) {
-      orphans = unreached(inv, allSlices(inv));
-      unreachedCache.set(inv, orphans);
-    }
-    res.json({ project: p, summary: summary(p), coverage: inv ? coverage(p, inv) : null, entryIndex, unreached: orphans?.length ?? 0 });
+    res.json({ project: p, summary: summary(p), breakdown: breakdown(p, inv), connections: connections(p, inv), entryIndex, unreached: unreachedOf(inv).length });
+  }));
+
+  r.get("/projects/:key/blueprint", guard((req, res) => {
+    const p = project(req, res);
+    if (!p) return;
+    const inv = inventory(p, res);
+    if (!inv) return;
+    const entriesOf = (fids: string[]) => p.functionalities.filter((f) => fids.includes(f.id)).flatMap((f) => f.entryIds);
+    let focus: string[] | undefined;
+    if (req.query.entry) focus = [String(req.query.entry)];
+    else if (req.query.functionality) focus = entriesOf([String(req.query.functionality)]);
+    else if (req.query.epic) focus = entriesOf(p.epics.find((e) => e.id === String(req.query.epic))?.functionalityIds ?? []);
+    else if (req.query.area) focus = entriesOf(p.epics.filter((e) => e.areaId === String(req.query.area)).flatMap((e) => e.functionalityIds));
+    if (focus && !focus.length) return fail(res, 404, "Nothing to draw for that selection.");
+    const limit = Math.min(400, Math.max(20, Number(req.query.limit) || 160));
+    res.json(buildBlueprint(inv, { focus, limit }));
   }));
 
   r.get("/projects/:key/elements", guard((req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const inv = loadInventory(p.key);
-    if (!inv) return fail(res, 404, "No inventory yet");
+    const inv = inventory(p, res);
+    if (!inv) return;
     const kind = req.query.kind ? String(req.query.kind) : undefined;
     const q = req.query.q ? String(req.query.q).toLowerCase() : undefined;
-    let list: InventoryElement[] = inv.elements;
-    if (req.query.view === "unreached") {
-      list = unreachedCache.get(inv) ?? unreached(inv, allSlices(inv));
-      unreachedCache.set(inv, list);
-    } else if (req.query.view === "entries") {
-      const set = new Set(inv.entryPoints);
-      list = list.filter((e) => set.has(e.id));
-    }
+    let list: InventoryElement[] = req.query.view === "unreached" ? unreachedOf(inv) : inv.elements;
     if (kind) list = list.filter((e) => e.kind === kind);
     if (q) list = list.filter((e) => e.name.toLowerCase().includes(q) || e.file.toLowerCase().includes(q) || JSON.stringify(e.meta ?? {}).toLowerCase().includes(q));
     const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
-    const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 200) || 200));
+    const limit = Math.min(500, Math.max(1, Number(req.query.limit ?? 50) || 50));
     res.json({ total: list.length, offset, elements: list.slice(offset, offset + limit) });
   }));
 
   r.get("/projects/:key/elements/:id", guard(async (req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const inv = loadInventory(p.key);
-    if (!inv) return fail(res, 404, "No inventory yet");
+    const inv = inventory(p, res);
+    if (!inv) return;
     const id = String(req.params.id);
     const byId = new Map(inv.elements.map((e) => [e.id, e]));
     const el = byId.get(id);
@@ -154,35 +170,19 @@ export function v2Router(): Router {
     const isEntry = inv.entryPoints.includes(id);
     const slice = isEntry ? allSlices(inv).get(id)?.steps.map((s) => ({ ...s, element: brief(s.id) })) : undefined;
     const code = (await excerpts(p, inv, [id], 120)).get(id);
-    res.json({ element: el, outgoing, incoming, slice, code, entry: isEntry ? p.entries[id] ?? null : undefined });
+    const functionality = isEntry ? p.functionalities.find((f) => f.entryIds.includes(id)) : undefined;
+    res.json({ element: el, outgoing, incoming, slice, code, entry: isEntry ? p.entries[id] ?? null : undefined, functionality: functionality && { id: functionality.id, name: functionality.name } });
   }));
 
   r.get("/projects/:key/files", guard((req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const inv = loadInventory(p.key);
-    if (!inv) return fail(res, 404, "No inventory yet");
+    const inv = inventory(p, res);
+    if (!inv) return;
     const status = req.query.status ? String(req.query.status) : undefined;
     const list = status ? inv.files.filter((f) => f.status === status) : inv.files;
     const offset = Math.max(0, Number(req.query.offset ?? 0) || 0);
     res.json({ total: list.length, offset, files: list.slice(offset, offset + 500) });
-  }));
-
-  // The blueprint: everything (most-connected boxes), one entry point's flow, or a feature's.
-  r.get("/projects/:key/blueprint", guard((req, res) => {
-    const p = project(req, res);
-    if (!p) return;
-    const inv = loadInventory(p.key);
-    if (!inv) return fail(res, 404, "No inventory yet");
-    let focus: string[] | undefined;
-    if (req.query.feature) {
-      const hit = findFeature(p, String(req.query.feature));
-      if (!hit) return fail(res, 404, "No such feature");
-      focus = hit.feature.entryIds;
-    } else if (req.query.entry) focus = [String(req.query.entry)];
-    else if (req.query.domain) focus = p.domains.find((d) => d.id === String(req.query.domain))?.features.flatMap((f) => f.entryIds);
-    const limit = Math.min(400, Math.max(20, Number(req.query.limit) || 160));
-    res.json(buildBlueprint(inv, { focus, limit }));
   }));
 
   r.post("/projects/:key/analyze", guard((req, res) => {
@@ -196,67 +196,42 @@ export function v2Router(): Router {
     res.status(202).json({ jobId: job.id });
   }));
 
-  r.post("/projects/:key/tree", guard(async (req, res) => {
+  r.post("/projects/:key/edit", guard(async (req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const inv = loadInventory(p.key);
-    if (!inv) return fail(res, 400, "Scan the repository first");
-    if (runningJob(p.key)?.kind === "analyze") return fail(res, 409, "The agents are still building the tree. Edit it when they finish.");
-    const detail = applyTreeOp(p, inv, req.body);
+    const inv = inventory(p, res);
+    if (!inv) return;
+    if (runningJob(p.key)?.kind === "analyze") return fail(res, 409, "The agents are working on this breakdown. Edit it when they finish.");
+    const detail = applyEdit(p, inv, req.body);
     await saveProject(p);
-    res.json({ ok: true, detail, coverage: coverage(p, inv) });
+    res.json({ ok: true, detail });
   }));
 
-  r.post("/projects/:key/approve", guard(async (req, res) => {
+  r.post("/projects/:key/target", guard(async (req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const inv = loadInventory(p.key);
-    if (!inv) return fail(res, 400, "Scan the repository first");
-    if (runningJob(p.key)?.kind === "analyze") return fail(res, 409, "The agents are still building the tree.");
-    approveTree(p, inv);
+    p.target = String(req.body?.target ?? "").trim().slice(0, 300);
     await saveProject(p);
-    res.json({ ok: true, approval: p.approval });
-  }));
-
-  r.post("/projects/:key/settings", guard(async (req, res) => {
-    const p = project(req, res);
-    if (!p) return;
-    const mode = req.body?.mode === "migrate" ? "migrate" : "as-is";
-    p.settings = { mode, target: String(req.body?.target ?? "").slice(0, 300) };
-    await saveProject(p);
-    res.json({ ok: true, settings: p.settings });
+    res.json({ ok: true, target: p.target });
   }));
 
   r.post("/projects/:key/stories", guard((req, res) => {
     const p = project(req, res);
     if (!p) return;
-    if (!p.approval) return fail(res, 400, "Approve the feature tree first: stories are only written against an approved tree.");
     if (runningJob(p.key)) return fail(res, 409, "Another job is running for this repository. Try again when it finishes.");
-    const all = req.body?.all === true;
-    const featureIds: string[] = all
-      ? p.domains.flatMap((d) => d.features.filter((f) => !f.outOfScope && !p.epics.some((e) => e.featureId === f.id)).map((f) => f.id))
-      : Array.isArray(req.body?.featureIds) ? req.body.featureIds.map(String) : [];
-    if (!featureIds.length) return fail(res, 400, all ? "Every in-scope feature already has an epic." : "Pick a feature.");
+    const ids: string[] = Array.isArray(req.body?.epicIds) ? req.body.epicIds.map(String) : [];
+    const ready = ids.filter((id) => p.epics.find((e) => e.id === id)?.status === "approved");
+    if (!ready.length) return fail(res, 400, "Approve the epic first: stories are written only for approved epics.");
     if (limited(req, res, "v2_stories")) return;
-    const mode = req.body?.mode === "migrate" ? "migrate" : req.body?.mode === "as-is" ? "as-is" : p.settings.mode;
-    const target = req.body?.target !== undefined ? String(req.body.target).slice(0, 300) : p.settings.target;
-    const job = startStories(p, { featureIds, mode, target, replace: !!req.body?.replace });
+    const job = startStories(p, ready);
     res.status(202).json({ jobId: job.id });
-  }));
-
-  r.post("/projects/:key/backlog", guard(async (req, res) => {
-    const p = project(req, res);
-    if (!p) return;
-    const detail = applyBacklogOp(p, req.body);
-    await saveProject(p);
-    res.json({ ok: true, detail });
   }));
 
   const exporter = (format: "csv" | "md") => guard((req, res) => {
     const p = project(req, res);
     if (!p) return;
-    const body = exportBacklog(p, loadInventory(p.key), format, { drafts: req.query.drafts === "1" });
-    const name = `${p.repo.name.replace(/[^\w.-]+/g, "-")}-backlog.${format}`;
+    const body = exportEpics(p, loadInventory(p.key), format);
+    const name = `${p.repo.name.replace(/[^\w.-]+/g, "-")}-epics.${format}`;
     res.setHeader("Content-Disposition", `attachment; filename="${name}"`);
     res.type(format === "csv" ? "text/csv" : "text/markdown").send(body);
   });

@@ -1,9 +1,9 @@
-// Small V2 building blocks: kind labels and colours, author and status badges,
-// the job progress strip, and the element drawer every tab opens.
+// Small V2 building blocks shared by the three screens: kind and author badges,
+// inline editing, the side panel, job progress, and the code drawer.
 import { ArrowDownLeft, ArrowUpRight, FileCode2, X } from "lucide-react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, type ReactNode, useEffect, useState } from "react";
 import { cn, Spinner } from "../ui";
-import { type ElementKind, type ElementPayload, type V2Job, api, enc } from "./api";
+import { type ElementKind, type ElementPayload, type EntryRow, type V2Job, api, enc } from "./api";
 
 type Tone = "entry" | "web" | "logic" | "data" | "view" | "cms" | "wiring" | "ui";
 
@@ -32,23 +32,93 @@ const TONE: Record<Tone, string> = {
   ui: "bg-[#b07a1e]/12 text-[#b07a1e] dark:text-[#e0a84a]",
 };
 
-export const kindLabel = (k: string) => KIND[k as ElementKind]?.label ?? k;
-
 export function KindBadge({ kind, className }: { kind: string; className?: string }) {
   const k = KIND[kind as ElementKind];
   return <span className={cn("inline-flex shrink-0 items-center rounded-[3px] px-1.5 py-[1px] font-mono text-[10px] font-medium uppercase tracking-wide", TONE[k?.tone ?? "wiring"], className)}>{k?.label ?? kind}</span>;
 }
 
-/** Who made it: an agent, a rule (an agent didn't answer), or a person. */
+/** Shown only when it matters: something a rule filled in, or a person changed. */
 export function ByBadge({ by }: { by: "agent" | "rule" | "human" }) {
-  const label = by === "agent" ? "Agent" : by === "rule" ? "Rule · check" : "Edited";
-  const cls = by === "agent" ? "border-line text-faint" : by === "rule" ? "border-warn/40 text-warn" : "border-ok/40 text-ok";
-  return <span className={cn("inline-flex shrink-0 items-center rounded-[3px] border px-1.5 py-[1px] font-mono text-[9.5px] uppercase tracking-wide", cls)} title={by === "rule" ? "An agent didn't place or write this; Cartograph filled it in by rule. Check it." : undefined}>{label}</span>;
+  if (by === "agent") return null;
+  return by === "rule" ? (
+    <span title="No agent answered for this; Cartograph filled it in from the code by rule. Worth a look." className="inline-flex shrink-0 items-center rounded-[3px] border border-warn/40 px-1.5 py-[1px] font-mono text-[9.5px] uppercase tracking-wide text-warn">check</span>
+  ) : (
+    <span title="Changed by a person" className="inline-flex shrink-0 items-center rounded-[3px] border border-line px-1.5 py-[1px] font-mono text-[9.5px] uppercase tracking-wide text-faint">edited</span>
+  );
 }
 
-export function StatusPill({ status }: { status: "draft" | "approved" | "rejected" }) {
-  const cls = status === "approved" ? "bg-ok/12 text-ok" : status === "rejected" ? "bg-danger/10 text-danger line-through" : "bg-surface-3 text-muted";
-  return <span className={cn("inline-flex shrink-0 items-center rounded-[3px] px-1.5 py-[1px] font-mono text-[10px] font-medium uppercase tracking-wide", cls)}>{status}</span>;
+/** An entry point as a chip: "GET /cart", a cron schedule, or its method name. */
+export function EntryChip({ row, onClick }: { row?: EntryRow; onClick?: () => void }) {
+  if (!row) return null;
+  return (
+    <button type="button" onClick={onClick} title={`${row.name}\n${row.file}:${row.line}`}
+      className="inline-flex max-w-full items-center truncate rounded-[3px] border border-line bg-bg px-1.5 py-[1px] font-mono text-[10.5px] text-muted hover:border-text hover:text-text">
+      <span className="truncate">{row.http ?? row.name.split(".").pop()}</span>
+    </button>
+  );
+}
+
+/** Text that becomes an input on click; Enter (⌘Enter when multiline) saves, Escape cancels. */
+export function Editable({ value, onSave, className, multiline, placeholder, label }: { value: string; onSave: (v: string) => void; className?: string; multiline?: boolean; placeholder?: string; label: string }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(value);
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => { setDraft(value); setEditing(true); }} title={`Edit ${label}`}
+        className={cn("-mx-1 block max-w-full rounded-[3px] px-1 text-left hover:bg-surface-2", className)}>
+        {value || <span className="text-faint">{placeholder}</span>}
+      </button>
+    );
+  }
+  const save = () => {
+    setEditing(false);
+    if (draft.trim() !== value) onSave(draft.trim());
+  };
+  const props = {
+    autoFocus: true,
+    value: draft,
+    "aria-label": label,
+    onBlur: save,
+    onKeyDown: (e: ReactKeyboardEvent) => {
+      if (e.key === "Escape") setEditing(false);
+      if (e.key === "Enter" && (!multiline || e.metaKey || e.ctrlKey)) save();
+    },
+    className: cn("-mx-1 block w-[calc(100%+8px)] rounded-[3px] border border-text bg-bg px-1 text-text outline-none", className),
+  };
+  return multiline ? <textarea rows={4} {...props} onChange={(e) => setDraft(e.target.value)} /> : <input {...props} onChange={(e) => setDraft(e.target.value)} />;
+}
+
+/** The right-hand detail panel for a functionality or an epic. */
+export function Panel({ eyebrow, title, onClose, children }: { eyebrow?: ReactNode; title: ReactNode; onClose: () => void; children: ReactNode }) {
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <aside className="fixed inset-y-0 right-0 z-40 flex w-[min(600px,100vw)] flex-col border-l border-text bg-surface shadow-pop">
+      <div className="flex items-start gap-3 border-b border-line px-5 pt-4 pb-3">
+        <div className="min-w-0 flex-1">
+          {eyebrow && <div className="mb-1 font-mono text-[10.5px] uppercase tracking-[0.14em] text-faint">{eyebrow}</div>}
+          <div className="text-[18px] font-semibold text-text">{title}</div>
+        </div>
+        <button type="button" onClick={onClose} aria-label="Close" className="grid size-8 shrink-0 place-items-center rounded-[4px] text-muted hover:bg-surface-2 hover:text-text"><X size={16} /></button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+    </aside>
+  );
+}
+
+export function Section({ title, action, children }: { title: ReactNode; action?: ReactNode; children: ReactNode }) {
+  return (
+    <section className="mb-6">
+      <div className="mb-2 flex min-h-6 items-center gap-2">
+        <h4 className="m-0 flex-1 font-mono text-[10.5px] font-medium uppercase tracking-[0.14em] text-faint">{title}</h4>
+        {action}
+      </div>
+      {children}
+    </section>
+  );
 }
 
 /** Polls a job until it ends; shows the latest lines while it runs. */
@@ -85,14 +155,14 @@ export function useJob(jobId: string | null, onDone: (job: V2Job) => void): V2Jo
   return job;
 }
 
-const JOB_LABEL = { scan: "Scanning the code", analyze: "Agents are building the feature tree", stories: "The Story Writer is drafting" } as const;
+const JOB_LABEL = { scan: "Reading the code", analyze: "Agents are listing the functionalities and grouping them into epics", stories: "The Story Writer is writing stories" } as const;
 
 export function JobStrip({ job }: { job: V2Job | null }) {
   if (!job) return null;
   const last = job.log.slice(-4);
   return (
     <div className={cn("border-b px-4 py-2.5", job.status === "error" ? "border-danger/30 bg-danger/[0.05]" : "border-line bg-surface-2")} role="status" aria-live="polite">
-      <div className="mx-auto flex max-w-[1180px] items-start gap-3">
+      <div className="flex items-start gap-3">
         {job.status === "running" ? <Spinner className="mt-0.5 shrink-0 text-accent" /> : <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", job.status === "done" ? "bg-ok" : "bg-danger")} />}
         <div className="min-w-0 flex-1">
           <div className="text-[12.5px] font-medium text-text">{job.status === "error" ? `Failed: ${job.error}` : JOB_LABEL[job.kind]}{job.status === "running" ? "…" : job.status === "done" ? " · done" : ""}</div>
@@ -109,7 +179,7 @@ export function Empty({ title, children, action }: { title: string; children?: R
   return (
     <div className="mx-auto max-w-[520px] py-16 text-center">
       <h2 className="m-0 font-serif text-[26px] font-normal text-text">{title}</h2>
-      {children && <p className="mx-auto mt-2 mb-0 max-w-[440px] text-[13.5px] leading-relaxed text-muted">{children}</p>}
+      {children && <div className="mx-auto mt-2 max-w-[440px] text-[13.5px] leading-relaxed text-muted">{children}</div>}
       {action && <div className="mt-5 flex justify-center gap-2">{action}</div>}
     </div>
   );
@@ -160,7 +230,8 @@ export function ElementDrawer({ repoKey, id, onOpen, onClose, onShowFlow }: { re
       {el && data && (
         <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-4 py-4">
           {data.entry?.summary && <p className="m-0 text-[13px] leading-relaxed text-text">{data.entry.summary}</p>}
-          {onShowFlow && <button onClick={onShowFlow} className="rounded-[4px] border border-text bg-surface px-3 py-1.5 text-[12.5px] font-medium text-text shadow-[2px_2px_0_0_var(--text)] hover:bg-accent-soft">Draw this flow on the map →</button>}
+          {data.functionality && <div className="text-[12px] text-muted">Part of the functionality <b className="font-medium text-text">{data.functionality.name}</b></div>}
+          {onShowFlow && data.slice && <button onClick={onShowFlow} className="rounded-[4px] border border-text bg-surface px-3 py-1.5 text-[12.5px] font-medium text-text shadow-[2px_2px_0_0_var(--text)] hover:bg-accent-soft">Draw this flow on the map →</button>}
           {el.meta && Object.keys(el.meta).length > 0 && (
             <dl className="m-0 grid grid-cols-[110px_1fr] gap-x-3 gap-y-1.5 text-[12px]">
               {Object.entries(el.meta).filter(([k]) => !["ctor"].includes(k)).map(([k, v]) => (

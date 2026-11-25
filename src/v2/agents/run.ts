@@ -6,11 +6,11 @@ import type { AgentRunStat } from "../../shared/graph";
 import type { Tier } from "../../config";
 import { callJson } from "../../llm/client";
 
-export type V2Agent = "scout" | "reader" | "cartographer" | "reviewer" | "story-writer";
+export type V2Agent = "scout" | "reader" | "cartographer" | "epic-planner" | "story-writer";
 
-const TIERS: Record<V2Agent, Tier[]> = { scout: ["mid", "deep"], reader: ["fast"], cartographer: ["mid", "deep"], reviewer: ["mid", "deep"], "story-writer": ["mid", "deep"] };
-const MAX_TOKENS: Record<V2Agent, number> = { scout: 4000, reader: 5000, cartographer: 7000, reviewer: 4000, "story-writer": 8000 };
-const TIMEOUT_MS: Record<V2Agent, number> = { scout: 180_000, reader: 150_000, cartographer: 300_000, reviewer: 240_000, "story-writer": 300_000 };
+const TIERS: Record<V2Agent, Tier[]> = { scout: ["mid", "deep"], reader: ["fast"], cartographer: ["mid", "deep"], "epic-planner": ["mid", "deep"], "story-writer": ["mid", "deep"] };
+const MAX_TOKENS: Record<V2Agent, number> = { scout: 4000, reader: 5000, cartographer: 8000, "epic-planner": 6000, "story-writer": 9000 };
+const TIMEOUT_MS: Record<V2Agent, number> = { scout: 180_000, reader: 150_000, cartographer: 300_000, "epic-planner": 240_000, "story-writer": 300_000 };
 
 /** The model, injectable so tests and offline runs never call a provider. */
 export type Asker = (call: { agent: V2Agent; label: string; instructions: string; input: string; schema: z.ZodType; tier: Tier; maxTokens: number; timeoutMs: number; signal?: AbortSignal }) => Promise<unknown>;

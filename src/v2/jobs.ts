@@ -1,5 +1,5 @@
 // V2 background jobs: scan (clone + inventory, no model), analyze (agents
-// build the feature tree) and stories (Story Writer per approved feature).
+// break the application down) and stories (Story Writer per approved epic).
 // One job per repository at a time; progress is kept for the UI to poll.
 import { randomUUID } from "node:crypto";
 import type { RepoRef } from "../shared/graph";
@@ -9,7 +9,7 @@ import { type Asker } from "./agents/run";
 import { writeStories } from "./agents/stories";
 import { buildInventory } from "./inventory";
 import type { Inventory } from "./inventory/types";
-import { type Project, type StoryMode, coverage, findFeature, loadInventory, loadProject, log, reconcile, saveInventory, saveProject } from "./project";
+import { type Project, breakdown, emptyProject, loadInventory, loadProject, log, reconcile, saveInventory, saveProject } from "./project";
 import { readForInventory } from "./read";
 
 export type V2JobKind = "scan" | "analyze" | "stories";
@@ -115,10 +115,7 @@ export function startScan(repo: RepoRef, branch?: string): V2Job {
     say(`Inventory · ${inv.stats.elements} elements, ${inv.stats.links} links, ${inv.stats.entryPoints} entry points, ${inv.stats.unreadFiles} unread files`);
     await saveInventory(repo.key, inv);
     const existing = loadProject(repo.key);
-    const project: Project = existing ?? {
-      version: 1, key: repo.key, repo, sha: synced.sha, scannedAt: "", stack: [], summary: "",
-      entries: {}, domains: [], notes: [], epics: [], settings: { mode: "as-is", target: "" }, history: [],
-    };
+    const project: Project = existing ?? emptyProject(repo, synced.sha);
     project.repo = repo;
     project.branch = synced.branch;
     project.sha = synced.sha;
@@ -140,53 +137,48 @@ export function startAnalyze(project: Project, opts: { full?: boolean } = {}): V
   return start("analyze", project.key, project.repo.name, async (say) => {
     const inv = loadInventory(project.key);
     if (!inv) throw new Error("Scan the repository first");
-    const full = !!opts.full || project.domains.length === 0;
-    const pending = full ? inv.entryPoints.length : coverage(project, inv).unassigned.length;
+    const full = !!opts.full || project.functionalities.length === 0;
+    const pending = full ? inv.entryPoints : breakdown(project, inv).unplacedEntries;
     const limit = MAX_ENTRIES_PER_RUN();
-    if (pending > limit) say(`${pending} entry points to describe; this run takes ${limit}. Run "Analyze new entry points" again to continue.`);
-    const firstTargets = (full ? inv.entryPoints : coverage(project, inv).unassigned).slice(0, limit);
-    const code = await excerpts(project, inv, firstTargets);
+    if (pending.length > limit) say(`${pending.length} entry points to describe; this run takes ${limit}. Run the agents again to continue.`);
+    const code = await excerpts(project, inv, pending.slice(0, limit));
     const result = await analyze(inv, project, code, { ask: asker, full, limit, onProgress: say });
     project.summary = result.summary || project.summary;
-    project.entries = full ? result.entries : { ...project.entries, ...result.entries };
-    project.domains = result.domains;
-    project.notes = full ? result.notes : [...project.notes.filter((n) => n.by === "human"), ...result.notes];
+    project.entries = result.entries;
+    project.areas = result.areas;
+    project.functionalities = result.functionalities;
+    project.epics = result.epics;
     project.analysis = { sha: inv.sha, at: new Date().toISOString(), agents: result.stats };
-    if (full && project.approval) {
-      project.approval = undefined;
-      log(project, "gate reopened", "the feature tree was rebuilt");
-    }
-    const c = coverage(project, inv);
-    log(project, full ? "analyzed" : "analyzed new entry points", `${result.analysed} entry points described; ${c.assigned}/${c.total} placed`);
+    const b = breakdown(project, inv);
+    log(project, full ? "analyzed" : "analyzed new entry points", `${result.analysed} entry points described; ${b.functionalities} functionalities in ${project.epics.length} epics`);
     await saveProject(project);
-    say(`Done · ${c.assigned} of ${c.total} entry points placed in ${project.domains.reduce((n, d) => n + d.features.length, 0)} features`);
+    say(`Done · ${b.functionalities} functionalities in ${project.epics.length} epics across ${project.areas.length} areas`);
   });
 }
 
 // ---------------------------------------------------------------- stories
 
-export function startStories(project: Project, opts: { featureIds: string[]; mode: StoryMode; target?: string; replace?: boolean }): V2Job {
+export function startStories(project: Project, epicIds: string[]): V2Job {
   return start("stories", project.key, project.repo.name, async (say) => {
     const inv = loadInventory(project.key);
     if (!inv) throw new Error("Scan the repository first");
-    if (!project.approval) throw new Error("Approve the feature tree first");
     let written = 0;
-    for (const featureId of opts.featureIds) {
-      const found = findFeature(project, featureId);
-      if (!found || found.feature.outOfScope) continue;
-      const existing = project.epics.find((e) => e.featureId === featureId);
-      if (existing && existing.status === "approved" && !opts.replace) {
-        say(`${found.feature.name} already has an approved epic; skipped`);
-        continue;
-      }
-      const code = await excerpts(project, inv, found.feature.entryIds, 24);
-      const { epic, stats } = await writeStories({ inv, project, domain: found.domain, feature: found.feature, excerpts: code, mode: opts.mode, target: opts.target }, { ask: asker, onProgress: say });
-      project.epics = [...project.epics.filter((e) => e.featureId !== featureId), epic];
-      log(project, existing ? "epic rewritten" : "epic drafted", `${epic.title}: ${epic.stories.length} stories (${stats.length} agent calls)`);
+    for (const id of epicIds) {
+      const epic = project.epics.find((e) => e.id === id);
+      if (!epic || epic.status !== "approved") continue;
+      const entryIds = project.functionalities.filter((f) => epic.functionalityIds.includes(f.id)).flatMap((f) => f.entryIds);
+      const code = await excerpts(project, inv, entryIds, 24);
+      const area = project.areas.find((a) => a.id === epic.areaId);
+      const { stories, notes, stats } = await writeStories({ inv, project, area, epic, excerpts: code, target: project.target }, { ask: asker, onProgress: say });
+      const rewrite = !!epic.storiesFor;
+      epic.stories = stories;
+      epic.storiesFor = { target: project.target, at: new Date().toISOString() };
+      epic.notes = notes.length ? notes : undefined;
+      log(project, rewrite ? "stories rewritten" : "stories written", `${epic.name}: ${stories.length} stories (${stats.length} agent calls)`);
       await saveProject(project);
       written++;
-      say(`${found.feature.name} · epic with ${epic.stories.length} stories ready for review`);
+      say(`${epic.name} · ${stories.length} stories`);
     }
-    say(`Done · ${written} epic${written === 1 ? "" : "s"} drafted`);
+    say(`Done · stories written for ${written} epic${written === 1 ? "" : "s"}`);
   });
 }

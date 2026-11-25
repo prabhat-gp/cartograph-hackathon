@@ -1,7 +1,7 @@
 // The blueprint canvas: the reverse-engineered code as boxes and arrows, in
 // lanes from left (what starts work) to right (data). No agent involved, so it
 // is ready the moment a scan ends, and it stays the reference picture while the
-// agents and the backlog build on top of it.
+// agents' functionalities and epics build on top of it.
 import {
   Background,
   BackgroundVariant,
@@ -23,13 +23,14 @@ import { memo, useEffect, useMemo, useState } from "react";
 import { Button, Spinner, cn } from "../ui";
 import { api } from "./api";
 import { KindBadge } from "./parts";
+import { CodeSearch } from "./Search";
 import type { ProjectContext } from "./V2App";
 
 interface BpNode { id: string; kind: string; name: string; lane: number; file: string; line: number; entries: { id: string; name: string; http?: string }[]; degree: number; sharedBy?: number }
 interface BpEdge { id: string; from: string; to: string; kinds: string[]; count: number }
 interface Blueprint { nodes: BpNode[]; edges: BpEdge[]; lanes: string[]; hidden: number; total: number }
 
-export type MapFocus = { entry?: string; feature?: string; domain?: string } | null;
+export type MapFocus = { entry?: string; functionality?: string; epic?: string; area?: string } | null;
 
 const W = 248;
 const GAP = 18;
@@ -166,44 +167,49 @@ export function BlueprintView({ ctx, focus, setFocus }: { ctx: ProjectContext; f
   const [bp, setBp] = useState<Blueprint | null>(null);
   const [error, setError] = useState<string | null>(null);
   const p = ctx.data.project;
-  const q = focus?.entry ? `?entry=${encodeURIComponent(focus.entry)}` : focus?.feature ? `?feature=${encodeURIComponent(focus.feature)}` : focus?.domain ? `?domain=${encodeURIComponent(focus.domain)}` : "";
+  const [kind, id] = focus ? (Object.entries(focus).find(([, v]) => v) ?? []) : [];
+  const q = kind && id ? `?${kind}=${encodeURIComponent(id)}` : "";
   useEffect(() => {
     setBp(null);
     setError(null);
     api<Blueprint>(`/projects/${ctx.repoKey}/blueprint${q}`).then(setBp, (e: Error) => setError(e.message));
   }, [ctx.repoKey, q, p.sha]);
-  const features = p.domains.flatMap((d) => d.features.map((f) => ({ d, f })));
-  const entryTitle = focus?.entry ? (p.entries[focus.entry]?.title ?? ctx.data.entryIndex.find((e) => e.id === focus.entry)?.name ?? focus.entry) : null;
-  const scopeLabel = entryTitle ?? (focus?.feature ? features.find((x) => x.f.id === focus.feature)?.f.name : focus?.domain ? p.domains.find((d) => d.id === focus.domain)?.name : null);
-  const scopeValue = focus?.feature ? `feature:${focus.feature}` : focus?.domain ? `domain:${focus.domain}` : focus?.entry ? "entry" : "";
+  const scopeLabel = !id ? null
+    : kind === "entry" ? (p.entries[id]?.title ?? ctx.data.entryIndex.find((e) => e.id === id)?.name ?? id)
+    : kind === "functionality" ? p.functionalities.find((f) => f.id === id)?.name
+    : kind === "epic" ? p.epics.find((e) => e.id === id)?.name
+    : p.areas.find((a) => a.id === id)?.name;
+  const scopeValue = kind && id ? `${kind}:${id}` : "";
+  const approved = p.epics.some((e) => e.status === "approved");
 
   return (
     <div className="relative flex h-full flex-col">
       <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-2">
         <span className="font-mono text-[10.5px] uppercase tracking-[0.14em] text-faint">Blueprint</span>
         <select value={scopeValue} aria-label="What to draw"
-          onChange={(e) => { const [k, id] = e.target.value.split(":"); setFocus(!k || k === "entry" ? null : k === "feature" ? { feature: id } : { domain: id }); }}
-          className="h-7 max-w-[320px] rounded-[4px] border border-line-strong bg-bg px-2 text-[12px]">
+          onChange={(e) => { const [k, v] = e.target.value.split(":"); setFocus(k ? { [k]: v } : null); }}
+          className="h-7 max-w-[300px] rounded-[4px] border border-line-strong bg-bg px-2 text-[12px]">
           <option value="">Whole application</option>
-          {focus?.entry && <option value="entry">Flow · {entryTitle}</option>}
-          {p.domains.map((d) => (
-            <optgroup key={d.id} label={d.name}>
-              <option value={`domain:${d.id}`}>{d.name} (all)</option>
-              {d.features.map((f) => <option key={f.id} value={`feature:${f.id}`}>{f.name}</option>)}
+          {(kind === "entry" || kind === "functionality") && <option value={scopeValue}>{kind === "entry" ? "Flow" : "Functionality"} · {scopeLabel}</option>}
+          {p.areas.map((a) => (
+            <optgroup key={a.id} label={a.name}>
+              <option value={`area:${a.id}`}>{a.name} (whole area)</option>
+              {p.epics.filter((e) => e.areaId === a.id).map((e) => <option key={e.id} value={`epic:${e.id}`}>Epic · {e.name}</option>)}
             </optgroup>
           ))}
         </select>
         {scopeLabel && <Button size="sm" variant="ghost" onClick={() => setFocus(null)}><X size={12} /> Whole application</Button>}
+        <CodeSearch ctx={ctx} />
         <span className="ml-auto" />
         {bp && (
           <span className="font-mono text-[10.5px] text-faint max-lg:hidden">
-            {bp.nodes.length} boxes · {bp.edges.length} arrows{bp.hidden > 0 ? ` · ${bp.hidden} quieter boxes left out (see Inventory)` : ""}
+            {bp.nodes.length} boxes · {bp.edges.length} arrows{bp.hidden > 0 ? ` · ${bp.hidden} quieter boxes left out (search finds them)` : ""}
           </span>
         )}
-        {p.domains.length === 0 ? (
-          <Button size="sm" variant="primary" disabled={ctx.busy} onClick={() => { void ctx.runJob(`/projects/${ctx.repoKey}/analyze`, {}); ctx.goTab("features"); }}>Step 2 · Group into features with agents →</Button>
+        {p.functionalities.length === 0 ? (
+          <Button size="sm" variant="primary" disabled={ctx.busy} onClick={() => { void ctx.runJob(`/projects/${ctx.repoKey}/analyze`, {}); ctx.goTab("functionalities"); }}>Next · List the functionalities with agents →</Button>
         ) : (
-          <Button size="sm" onClick={() => ctx.goTab(p.approval ? "backlog" : "features")}>{p.approval ? "Step 3 · Backlog →" : "Step 2 · Review features →"}</Button>
+          <Button size="sm" onClick={() => ctx.goTab(approved || ctx.data.breakdown.complete ? "epics" : "functionalities")}>{approved || ctx.data.breakdown.complete ? "Epics →" : "Functionalities →"}</Button>
         )}
       </div>
       <div className="relative min-h-0 flex-1 bg-canvas">

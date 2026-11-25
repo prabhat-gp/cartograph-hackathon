@@ -1,22 +1,19 @@
 // V2 REST client and the shapes the server sends. Paths are relative, so the
 // secret prefix (/<token>/app) carries over to /<token>/api/v2 by itself.
-import type { Coverage, Project } from "../../../v2/project";
-import type { ElementKind, InventoryElement, InventoryFile, InventoryLink, Inventory } from "../../../v2/inventory/types";
+import type { Connections } from "../../../v2/connections";
+import type { ElementKind, Inventory, InventoryElement, InventoryFile, InventoryLink } from "../../../v2/inventory/types";
 import type { V2Job } from "../../../v2/jobs";
+import type { Breakdown, Project } from "../../../v2/project";
 
-export type { Coverage, Domain, Epic, EntryNote, Feature, Project, ReviewNote, Story, StoryMode } from "../../../v2/project";
-export type { ElementKind, InventoryElement, InventoryFile, LinkKind } from "../../../v2/inventory/types";
+export type { Connections, Link } from "../../../v2/connections";
+export type { ElementKind, InventoryElement, InventoryFile } from "../../../v2/inventory/types";
 export type { V2Job } from "../../../v2/jobs";
+export type { Area, Breakdown, Epic, EntryNote, Functionality, Project, Story } from "../../../v2/project";
+export type { EditOp } from "../../../v2/review";
 
-export class ApiError extends Error {
-  constructor(message: string, readonly status: number) {
-    super(message);
-  }
-}
-
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T>(path: string, init: { body?: unknown } = {}): Promise<T> {
   const res = await fetch(`api/v2${path}`, {
-    method: init.method ?? (init.body !== undefined ? "POST" : "GET"),
+    method: init.body !== undefined ? "POST" : "GET",
     headers: init.body !== undefined ? { "content-type": "application/json" } : undefined,
     body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
@@ -25,9 +22,9 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   try {
     data = text ? JSON.parse(text) : {};
   } catch {
-    throw new ApiError(res.ok ? "The server sent something unexpected." : `The server answered ${res.status}.`, res.status);
+    throw new Error(res.ok ? "The server sent something unexpected." : `The server answered ${res.status}.`);
   }
-  if (!res.ok) throw new ApiError((data as { error?: string }).error ?? `The server answered ${res.status}.`, res.status);
+  if (!res.ok) throw new Error((data as { error?: string }).error ?? `The server answered ${res.status}.`);
   return data as T;
 }
 
@@ -39,15 +36,14 @@ export interface ProjectSummary {
   stack: string[];
   summary: string;
   stats?: Inventory["stats"];
-  coverage?: Omit<Coverage, "unassigned" | "duplicated"> & { unassigned: number; duplicated: number };
-  approved: boolean;
-  features: number;
+  breakdown?: Omit<Breakdown, "unplacedEntries" | "withoutEpic"> & { unplacedEntries: number; withoutEpic: number };
+  areas: number;
   epics: number;
-  approvedStories: number;
+  approvedEpics: number;
   job?: string;
 }
 
-export interface EntryIndexRow {
+export interface EntryRow {
   id: string;
   kind: ElementKind;
   name: string;
@@ -59,8 +55,9 @@ export interface EntryIndexRow {
 export interface ProjectPayload {
   project: Project;
   summary: ProjectSummary;
-  coverage: Coverage | null;
-  entryIndex: EntryIndexRow[];
+  breakdown: Breakdown;
+  connections: Connections;
+  entryIndex: EntryRow[];
   unreached: number;
 }
 
@@ -76,22 +73,20 @@ export interface ElementPayload {
   element: InventoryElement;
   outgoing: (InventoryLink & { target: Brief })[];
   incoming: (InventoryLink & { source: Brief })[];
-  slice?: { id: string; depth: number; via?: string; from?: string; entry?: boolean; element: Brief }[];
+  slice?: { id: string; depth: number; via?: string; entry?: boolean; element: Brief }[];
   code?: string;
-  entry?: { title: string; summary: string; actor: string; by: string } | null;
+  entry?: { title: string; summary: string; actor: string } | null;
+  functionality?: { id: string; name: string };
 }
 
 export interface ElementsPage {
   total: number;
-  offset: number;
   elements: InventoryElement[];
 }
 
 export interface FilesPage {
   total: number;
-  offset: number;
   files: InventoryFile[];
 }
 
-export const getJob = (id: string) => api<V2Job>(`/jobs/${id}`);
 export const enc = encodeURIComponent;

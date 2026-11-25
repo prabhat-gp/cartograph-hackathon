@@ -1,6 +1,12 @@
-// A V2 project: one repository's feature tree, the completeness gate, and the
-// backlog of epics and stories with their review state. Stored as JSON next
-// to V1's data (dataDir()/v2), written atomically like the V1 store.
+// A V2 project: one repository broken down for a migration.
+//
+//   Area           a part of the business ("Storefront", "Back office")
+//    └ Epic        a group of functionalities a team delivers together; approved by a person
+//       └ Functionality   one thing the application does ("Apply a voucher"), backed by
+//                          one or more entry points in the code (endpoints, routes, jobs…)
+//
+// Stories are written only for approved epics. Stored as JSON next to V1's
+// data (dataDir()/v2), written atomically.
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
@@ -10,38 +16,32 @@ import { dataDir } from "../server/store";
 import type { Inventory } from "./inventory/types";
 
 export type Author = "agent" | "rule" | "human";
-export type ReviewStatus = "draft" | "approved" | "rejected";
-export type StoryMode = "as-is" | "migrate";
 
+/** What one entry point does, described from its code. */
 export interface EntryNote {
   title: string;
   summary: string;
   actor: string;
+  /** The area the Reader placed it in; a functionality's area follows its entry points. */
+  area: string;
   by: Author;
 }
 
-export interface Feature {
+export interface Functionality {
   id: string;
   name: string;
   description: string;
+  actor: string;
   entryIds: string[];
+  /** Not being migrated (dead or retired functionality): needs no epic. */
   outOfScope?: boolean;
   by: Author;
 }
 
-export interface Domain {
+export interface Area {
   id: string;
   name: string;
   description: string;
-  features: Feature[];
-}
-
-export interface ReviewNote {
-  id: string;
-  featureId?: string;
-  severity: "info" | "warning";
-  message: string;
-  by: Author;
 }
 
 export interface Story {
@@ -56,23 +56,22 @@ export interface Story {
   entries: string[];
   dependsOn: string[];
   size: "S" | "M" | "L";
-  status: ReviewStatus;
   by: Author;
   notes?: string[];
 }
 
 export interface Epic {
   id: string;
-  featureId: string;
-  domainId: string;
-  title: string;
+  areaId: string;
+  name: string;
   description: string;
-  status: ReviewStatus;
-  mode: StoryMode;
-  target?: string;
-  stories: Story[];
-  createdAt: string;
+  functionalityIds: string[];
+  status: "draft" | "approved";
+  approvedAt?: string;
   by: Author;
+  stories: Story[];
+  /** The target the stories were written for, and whether the epic changed since. */
+  storiesFor?: { target: string; at: string; outdated?: boolean };
   notes?: string[];
 }
 
@@ -83,7 +82,7 @@ export interface HistoryEntry {
 }
 
 export interface Project {
-  version: 1;
+  version: 2;
   key: string;
   repo: RepoRef;
   branch?: string;
@@ -93,15 +92,19 @@ export interface Project {
   summary: string;
   analysis?: { sha: string; at: string; agents: AgentRunStat[] };
   entries: Record<string, EntryNote>;
-  domains: Domain[];
-  notes: ReviewNote[];
-  approval?: { at: string; sha: string };
+  functionalities: Functionality[];
+  areas: Area[];
   epics: Epic[];
-  settings: { mode: StoryMode; target: string };
+  /** The stack the application moves to; stories describe rebuilding on it. Empty: document as built. */
+  target: string;
   history: HistoryEntry[];
 }
 
 export const newId = (prefix: string) => `${prefix}_${randomUUID().slice(0, 8)}`;
+
+export function emptyProject(repo: RepoRef, sha: string): Project {
+  return { version: 2, key: repo.key, repo, sha, scannedAt: new Date().toISOString(), stack: [], summary: "", entries: {}, functionalities: [], areas: [], epics: [], target: "", history: [] };
+}
 
 // ---------------------------------------------------------------- storage
 
@@ -123,6 +126,8 @@ export function loadProject(key: string): Project | undefined {
   const file = projectFile(key);
   if (!existsSync(file)) return undefined;
   const p = JSON.parse(readFileSync(file, "utf8")) as Project;
+  // An older layout (V2 before areas and functionalities) is rescanned from scratch.
+  if (p.version !== 2) return undefined;
   projects.set(key, p);
   return p;
 }
@@ -165,47 +170,33 @@ export function resetProjectCache(): void {
   inventories.clear();
 }
 
-// ---------------------------------------------------------------- the gate
+// ---------------------------------------------------------------- is the breakdown complete?
 
-export interface Coverage {
-  total: number;
-  assigned: number;
-  inScope: number;
+export interface Breakdown {
+  entryPoints: number;
+  /** Entry points no functionality holds yet. */
+  unplacedEntries: string[];
+  functionalities: number;
   outOfScope: number;
-  unassigned: string[];
-  /** Entry points placed in more than one feature. */
-  duplicated: string[];
+  /** In-scope functionalities no epic holds yet. */
+  withoutEpic: string[];
+  /** Every entry point is in a functionality and every in-scope functionality in an epic. */
   complete: boolean;
 }
 
-export function coverage(p: Project, inv: Inventory): Coverage {
-  const entries = new Set(inv.entryPoints);
-  const placed = new Map<string, number>();
-  let out = 0;
-  for (const d of p.domains) for (const f of d.features) for (const id of f.entryIds) {
-    if (!entries.has(id)) continue;
-    placed.set(id, (placed.get(id) ?? 0) + 1);
-    if (f.outOfScope) out++;
-  }
-  const unassigned = inv.entryPoints.filter((id) => !placed.has(id));
-  const duplicated = [...placed].filter(([, n]) => n > 1).map(([id]) => id);
+export function breakdown(p: Project, inv: Inventory): Breakdown {
+  const placed = new Set(p.functionalities.flatMap((f) => f.entryIds));
+  const unplacedEntries = inv.entryPoints.filter((id) => !placed.has(id));
+  const inEpic = new Set(p.epics.flatMap((e) => e.functionalityIds));
+  const withoutEpic = p.functionalities.filter((f) => !f.outOfScope && !inEpic.has(f.id)).map((f) => f.id);
   return {
-    total: entries.size,
-    assigned: placed.size,
-    inScope: placed.size - out,
-    outOfScope: out,
-    unassigned,
-    duplicated,
-    complete: entries.size > 0 && unassigned.length === 0 && duplicated.length === 0,
+    entryPoints: inv.entryPoints.length,
+    unplacedEntries,
+    functionalities: p.functionalities.length,
+    outOfScope: p.functionalities.filter((f) => f.outOfScope).length,
+    withoutEpic,
+    complete: inv.entryPoints.length > 0 && unplacedEntries.length === 0 && withoutEpic.length === 0,
   };
-}
-
-export function findFeature(p: Project, featureId: string): { domain: Domain; feature: Feature } | undefined {
-  for (const domain of p.domains) {
-    const feature = domain.features.find((f) => f.id === featureId);
-    if (feature) return { domain, feature };
-  }
-  return undefined;
 }
 
 export function log(p: Project, action: string, detail: string): void {
@@ -213,25 +204,39 @@ export function log(p: Project, action: string, detail: string): void {
   p.history = p.history.slice(0, 200);
 }
 
+/** An approved epic whose content changed goes back to draft; its stories are flagged. */
+export function epicChanged(p: Project, epic: Epic, why: string): void {
+  if (epic.storiesFor) epic.storiesFor.outdated = true;
+  if (epic.status === "approved") {
+    epic.status = "draft";
+    epic.approvedAt = undefined;
+    log(p, "epic reopened", `${epic.name}: ${why}`);
+  }
+}
+
 /**
- * After a new scan: drop entry points that no longer exist from features, and
- * reopen the gate when the set of entry points changed.
+ * After a new scan: drop entry points that no longer exist, drop functionalities
+ * left empty (and take them out of their epics), and reopen what changed.
  */
 export function reconcile(p: Project, inv: Inventory): { added: number; removed: number } {
   const now = new Set(inv.entryPoints);
-  const before = new Set<string>();
+  const before = new Set(p.functionalities.flatMap((f) => f.entryIds));
   let removed = 0;
-  for (const d of p.domains) for (const f of d.features) {
-    for (const id of f.entryIds) before.add(id);
+  const touched = new Set<string>();
+  for (const f of p.functionalities) {
     const kept = f.entryIds.filter((id) => now.has(id));
+    if (kept.length !== f.entryIds.length) touched.add(f.id);
     removed += f.entryIds.length - kept.length;
     f.entryIds = kept;
   }
-  const added = inv.entryPoints.filter((id) => !before.has(id)).length;
-  for (const id of Object.keys(p.entries)) if (!now.has(id)) delete p.entries[id];
-  if ((added || removed) && p.approval) {
-    p.approval = undefined;
-    log(p, "gate reopened", `${added} new and ${removed} removed entry points since the tree was approved`);
+  const gone = new Set(p.functionalities.filter((f) => !f.entryIds.length).map((f) => f.id));
+  p.functionalities = p.functionalities.filter((f) => !gone.has(f.id));
+  for (const e of p.epics) {
+    const kept = e.functionalityIds.filter((id) => !gone.has(id));
+    const changed = kept.length !== e.functionalityIds.length || e.functionalityIds.some((id) => touched.has(id));
+    e.functionalityIds = kept;
+    if (changed) epicChanged(p, e, "its code changed in the latest scan");
   }
-  return { added, removed };
+  for (const id of Object.keys(p.entries)) if (!now.has(id)) delete p.entries[id];
+  return { added: inv.entryPoints.filter((id) => !before.has(id)).length, removed };
 }

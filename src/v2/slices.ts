@@ -58,9 +58,17 @@ export function sliceOf(inv: Inventory, entry: string, index: { byId: Map<string
   return { entry, steps, truncated };
 }
 
+const sliceCache = new WeakMap<Inventory, Map<string, Slice>>();
+
+/** Every entry point's slice; computed once per inventory (inventories are never mutated). */
 export function allSlices(inv: Inventory): Map<string, Slice> {
-  const index = { byId: new Map(inv.elements.map((e) => [e.id, e])), out: outgoing(inv) };
-  return new Map(inv.entryPoints.map((id) => [id, sliceOf(inv, id, index)]));
+  let slices = sliceCache.get(inv);
+  if (!slices) {
+    const index = { byId: new Map(inv.elements.map((e) => [e.id, e])), out: outgoing(inv) };
+    slices = new Map(inv.entryPoints.map((id) => [id, sliceOf(inv, id, index)]));
+    sliceCache.set(inv, slices);
+  }
+  return slices;
 }
 
 /** Behaviour no entry point reaches: dead code, or wiring the parsers can't see yet. */

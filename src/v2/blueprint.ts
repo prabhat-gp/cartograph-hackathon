@@ -51,14 +51,16 @@ export interface Blueprint {
   total: number;
 }
 
-export function buildBlueprint(inv: Inventory, opts: { focus?: string[]; limit?: number } = {}): Blueprint {
+/**
+ * The box an element belongs to: methods roll up into their class, beans into
+ * the class they define; interfaces, config and extensions aren't boxes.
+ */
+export function unitResolver(inv: Inventory): (id: string) => string | undefined {
   const byId = new Map(inv.elements.map((e) => [e.id, e]));
   const beanClass = new Map<string, string>();
   for (const l of inv.links) if (l.kind === "defines" && l.from.startsWith("bean:")) beanClass.set(l.from, l.to);
   const implemented = new Set(inv.links.filter((l) => l.kind === "implements").map((l) => l.to));
-
-  /** The box an element is drawn in, or undefined when it isn't drawn. */
-  const unitOf = (id: string): string | undefined => {
+  return (id) => {
     let el = byId.get(id);
     if (!el) return undefined;
     if (el.kind === "bean") {
@@ -70,6 +72,11 @@ export function buildBlueprint(inv: Inventory, opts: { focus?: string[]; limit?:
     // A bean with no class of its own (a converter declared in XML) is still a box.
     return LANE_OF[el.kind] !== undefined ? el.id : undefined;
   };
+}
+
+export function buildBlueprint(inv: Inventory, opts: { focus?: string[]; limit?: number } = {}): Blueprint {
+  const byId = new Map(inv.elements.map((e) => [e.id, e]));
+  const unitOf = unitResolver(inv);
 
   // Which elements to draw: everything, or what the focused entry points reach.
   let keep: Set<string> | undefined;

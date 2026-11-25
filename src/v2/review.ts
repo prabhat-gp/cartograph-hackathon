@@ -1,9 +1,9 @@
-// What a person does in V2: edit the feature tree, approve it through the
-// completeness gate, then review the backlog. Every change is validated here,
-// recorded in the project's history, and an edit to an approved tree reopens
-// the gate (stories are only written against a tree a human signed off).
+// What a person does in V2: shape the functionalities, epics and areas, approve
+// epics, and edit the stories of approved epics. Every change is validated here
+// and recorded in the project's history. Approving an epic needs a complete
+// breakdown (nothing left unplaced), and changing an approved epic reopens it.
 import type { Inventory } from "./inventory/types";
-import { type Domain, type Epic, type Feature, type Project, type Story, coverage, findFeature, log, newId } from "./project";
+import { type Epic, type Functionality, type Project, type Story, breakdown, epicChanged, log, newId } from "./project";
 
 export class ReviewError extends Error {
   override name = "ReviewError";
@@ -18,232 +18,227 @@ const text = (v: unknown, field: string, max = 4000): string => {
   return v.trim().slice(0, max);
 };
 const optText = (v: unknown, max = 8000): string | undefined => (typeof v === "string" ? v.trim().slice(0, max) : undefined);
-const ids = (v: unknown, field: string): string[] => {
-  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new ReviewError(`${field} must be a list of ids`);
+const list = (v: unknown, field: string): string[] => {
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string")) throw new ReviewError(`${field} must be a list`);
   return v as string[];
 };
+const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "area";
 
-export type TreeOp =
-  | { op: "rename-feature"; featureId: string; name: string; description?: string }
-  | { op: "new-feature"; domainId: string; name: string; description?: string; entryIds?: string[] }
-  | { op: "move-entries"; entryIds: string[]; toFeatureId: string }
-  | { op: "unassign-entries"; entryIds: string[] }
-  | { op: "merge-features"; featureIds: string[]; intoId: string }
-  | { op: "split-feature"; featureId: string; name: string; entryIds: string[] }
-  | { op: "set-scope"; featureId: string; outOfScope: boolean }
-  | { op: "delete-feature"; featureId: string }
-  | { op: "move-feature"; featureId: string; toDomainId: string }
-  | { op: "new-domain"; name: string; description?: string }
-  | { op: "rename-domain"; domainId: string; name: string; description?: string }
-  | { op: "delete-domain"; domainId: string }
-  | { op: "edit-entry"; entryId: string; title?: string; summary?: string }
-  | { op: "dismiss-note"; noteId: string };
+export type EditOp =
+  // functionalities
+  | { op: "edit-functionality"; id: string; name?: string; description?: string }
+  | { op: "set-out-of-scope"; id: string; outOfScope: boolean }
+  | { op: "merge-functionalities"; ids: string[]; intoId: string }
+  | { op: "split-functionality"; id: string; name: string; entryIds: string[] }
+  | { op: "new-functionality"; name: string; entryIds: string[] }
+  // epics
+  | { op: "new-epic"; areaId: string; name: string; description?: string; functionalityIds?: string[] }
+  | { op: "edit-epic"; id: string; name?: string; description?: string }
+  | { op: "move-functionalities"; ids: string[]; toEpicId: string | null }
+  | { op: "merge-epics"; ids: string[]; intoId: string }
+  | { op: "move-epic"; id: string; toAreaId: string }
+  | { op: "delete-epic"; id: string }
+  | { op: "approve-epic"; id: string }
+  | { op: "reopen-epic"; id: string }
+  // areas
+  | { op: "new-area"; name: string; description?: string }
+  | { op: "edit-area"; id: string; name?: string; description?: string }
+  | { op: "delete-area"; id: string }
+  // stories of an approved epic
+  | { op: "edit-story"; epicId: string; storyId: string; title?: string; userStory?: string; technical?: string; acceptance?: string[]; size?: "S" | "M" | "L" }
+  | { op: "add-story"; epicId: string; title: string; userStory?: string }
+  | { op: "delete-story"; epicId: string; storyId: string };
 
-function detach(p: Project, entryIds: string[]): void {
-  const set = new Set(entryIds);
-  for (const d of p.domains) for (const f of d.features) f.entryIds = f.entryIds.filter((id) => !set.has(id));
-}
-
-export function applyTreeOp(p: Project, inv: Inventory, raw: TreeOp): string {
-  const domain = (id: string): Domain => need(p.domains.find((d) => d.id === id), `no domain ${id}`);
-  const feature = (id: string): { domain: Domain; feature: Feature } => need(findFeature(p, id), `no feature ${id}`);
-  const known = new Set(inv.entryPoints);
+export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
+  const fn = (id: string): Functionality => need(p.functionalities.find((f) => f.id === id), `no functionality ${id}`);
+  const epic = (id: string): Epic => need(p.epics.find((e) => e.id === id), `no epic ${id}`);
+  const area = (id: string) => need(p.areas.find((a) => a.id === id), `no area ${id}`);
+  const epicOf = (fid: string) => p.epics.find((e) => e.functionalityIds.includes(fid));
   const entries = (v: unknown) => {
-    const list = ids(v, "entryIds");
-    const bad = list.filter((id) => !known.has(id));
+    const ids = list(v, "entryIds");
+    const known = new Set(inv.entryPoints);
+    const bad = ids.filter((id) => !known.has(id));
     if (bad.length) throw new ReviewError(`not entry points of this repository: ${bad.slice(0, 3).join(", ")}`);
-    return list;
+    return ids;
+  };
+  /** Take functionalities out of whatever epic holds them. */
+  const detach = (fids: string[], why: string) => {
+    for (const e of p.epics) {
+      const kept = e.functionalityIds.filter((id) => !fids.includes(id));
+      if (kept.length !== e.functionalityIds.length) {
+        e.functionalityIds = kept;
+        epicChanged(p, e, why);
+      }
+    }
   };
   let detail: string;
   switch (raw.op) {
-    case "rename-feature": {
-      const { feature: f } = feature(raw.featureId);
-      const before = f.name;
-      f.name = text(raw.name, "name", 120);
-      if (raw.description !== undefined) f.description = optText(raw.description, 1000) ?? "";
+    case "edit-functionality": {
+      const f = fn(raw.id);
+      if (raw.name !== undefined) f.name = text(raw.name, "name", 160);
+      if (raw.description !== undefined) f.description = optText(raw.description, 2000) ?? "";
       f.by = "human";
-      detail = `${before} → ${f.name}`;
+      detail = f.name;
       break;
     }
-    case "new-feature": {
-      const d = domain(raw.domainId);
-      const list = raw.entryIds ? entries(raw.entryIds) : [];
-      detach(p, list);
-      const f: Feature = { id: newId("f"), name: text(raw.name, "name", 120), description: optText(raw.description, 1000) ?? "", entryIds: list, by: "human" };
-      d.features.push(f);
-      detail = `${f.name} in ${d.name}`;
+    case "set-out-of-scope": {
+      const f = fn(raw.id);
+      f.outOfScope = !!raw.outOfScope;
+      if (f.outOfScope) detach([f.id], `${f.name} is no longer migrated`);
+      detail = `${f.name} ${f.outOfScope ? "not migrated" : "migrated again"}`;
       break;
     }
-    case "move-entries": {
-      const list = entries(raw.entryIds);
-      const { feature: f } = feature(raw.toFeatureId);
-      detach(p, list);
-      f.entryIds.push(...list);
-      detail = `${list.length} entry point${list.length > 1 ? "s" : ""} → ${f.name}`;
-      break;
-    }
-    case "unassign-entries": {
-      const list = entries(raw.entryIds);
-      detach(p, list);
-      detail = `${list.length} entry point${list.length > 1 ? "s" : ""} unassigned`;
-      break;
-    }
-    case "merge-features": {
-      const into = feature(raw.intoId).feature;
-      const others = ids(raw.featureIds, "featureIds").filter((id) => id !== into.id).map((id) => feature(id));
-      if (!others.length) throw new ReviewError("pick at least one other feature to merge");
-      for (const o of others) {
-        into.entryIds.push(...o.feature.entryIds.filter((id) => !into.entryIds.includes(id)));
-        o.domain.features = o.domain.features.filter((f) => f.id !== o.feature.id);
-      }
+    case "merge-functionalities": {
+      const into = fn(raw.intoId);
+      const others = list(raw.ids, "ids").filter((id) => id !== into.id).map(fn);
+      if (!others.length) throw new ReviewError("pick at least one other functionality to merge");
+      for (const o of others) into.entryIds.push(...o.entryIds.filter((id) => !into.entryIds.includes(id)));
+      const gone = new Set(others.map((o) => o.id));
+      p.functionalities = p.functionalities.filter((f) => !gone.has(f.id));
+      detach([...gone], "functionalities were merged");
+      const home = epicOf(into.id);
+      if (home) epicChanged(p, home, `${into.name} grew`);
       into.by = "human";
-      detail = `${others.map((o) => o.feature.name).join(", ")} → ${into.name}`;
+      detail = `${others.map((o) => o.name).join(", ")} → ${into.name}`;
       break;
     }
-    case "split-feature": {
-      const { domain: d, feature: f } = feature(raw.featureId);
-      const list = entries(raw.entryIds).filter((id) => f.entryIds.includes(id));
-      if (!list.length || list.length === f.entryIds.length) throw new ReviewError("pick some, but not all, of the feature's entry points to split off");
-      f.entryIds = f.entryIds.filter((id) => !list.includes(id));
-      const nf: Feature = { id: newId("f"), name: text(raw.name, "name", 120), description: "", entryIds: list, by: "human" };
-      d.features.splice(d.features.indexOf(f) + 1, 0, nf);
+    case "split-functionality": {
+      const f = fn(raw.id);
+      const ids = entries(raw.entryIds).filter((id) => f.entryIds.includes(id));
+      if (!ids.length || ids.length === f.entryIds.length) throw new ReviewError("pick some, but not all, of its entry points to split off");
+      f.entryIds = f.entryIds.filter((id) => !ids.includes(id));
+      const nf: Functionality = { id: newId("f"), name: text(raw.name, "name", 160), description: "", actor: f.actor, entryIds: ids, by: "human" };
+      p.functionalities.splice(p.functionalities.indexOf(f) + 1, 0, nf);
+      const home = epicOf(f.id);
+      if (home) {
+        home.functionalityIds.push(nf.id);
+        epicChanged(p, home, `${nf.name} split from ${f.name}`);
+      }
       detail = `${nf.name} split from ${f.name}`;
       break;
     }
-    case "set-scope": {
-      const { feature: f } = feature(raw.featureId);
-      f.outOfScope = !!raw.outOfScope;
-      detail = `${f.name} ${f.outOfScope ? "out of" : "back in"} scope`;
+    case "new-functionality": {
+      const ids = entries(raw.entryIds);
+      if (!ids.length) throw new ReviewError("pick the entry points it covers");
+      for (const f of p.functionalities) {
+        const kept = f.entryIds.filter((id) => !ids.includes(id));
+        if (kept.length !== f.entryIds.length) {
+          f.entryIds = kept;
+          const home = epicOf(f.id);
+          if (home) epicChanged(p, home, `entry points moved out of ${f.name}`);
+        }
+      }
+      const emptied = new Set(p.functionalities.filter((f) => !f.entryIds.length).map((f) => f.id));
+      p.functionalities = p.functionalities.filter((f) => !emptied.has(f.id));
+      detach([...emptied], "a functionality was emptied");
+      const nf: Functionality = { id: newId("f"), name: text(raw.name, "name", 160), description: "", actor: p.entries[ids[0]]?.actor ?? "User", entryIds: ids, by: "human" };
+      p.functionalities.push(nf);
+      detail = nf.name;
       break;
     }
-    case "delete-feature": {
-      const { domain: d, feature: f } = feature(raw.featureId);
-      d.features = d.features.filter((x) => x.id !== f.id);
-      detail = `${f.name} removed; its ${f.entryIds.length} entry points are unassigned`;
+    case "new-epic": {
+      const a = area(raw.areaId);
+      const fids = raw.functionalityIds ? list(raw.functionalityIds, "functionalityIds").map((id) => fn(id).id) : [];
+      detach(fids, "functionalities moved to a new epic");
+      const e: Epic = { id: newId("ep"), areaId: a.id, name: text(raw.name, "name", 160), description: optText(raw.description, 2000) ?? "", functionalityIds: fids, status: "draft", by: "human", stories: [] };
+      p.epics.push(e);
+      detail = `${e.name} in ${a.name}`;
       break;
     }
-    case "move-feature": {
-      const { domain: from, feature: f } = feature(raw.featureId);
-      const to = domain(raw.toDomainId);
-      from.features = from.features.filter((x) => x.id !== f.id);
-      to.features.push(f);
-      detail = `${f.name} → ${to.name}`;
+    case "edit-epic": {
+      const e = epic(raw.id);
+      if (raw.name !== undefined) e.name = text(raw.name, "name", 160);
+      if (raw.description !== undefined) e.description = optText(raw.description, 4000) ?? "";
+      e.by = "human";
+      detail = e.name;
       break;
     }
-    case "new-domain": {
+    case "move-functionalities": {
+      const fids = list(raw.ids, "ids").map((id) => fn(id).id);
+      const to = raw.toEpicId ? epic(raw.toEpicId) : undefined;
+      detach(fids, to ? `functionalities moved to ${to.name}` : "functionalities taken out");
+      if (to) {
+        to.functionalityIds.push(...fids);
+        epicChanged(p, to, "functionalities added");
+      }
+      detail = `${fids.length} functionalit${fids.length === 1 ? "y" : "ies"} → ${to?.name ?? "no epic"}`;
+      break;
+    }
+    case "merge-epics": {
+      const into = epic(raw.intoId);
+      const others = list(raw.ids, "ids").filter((id) => id !== into.id).map(epic);
+      if (!others.length) throw new ReviewError("pick at least one other epic to merge");
+      for (const o of others) into.functionalityIds.push(...o.functionalityIds);
+      const gone = new Set(others.map((o) => o.id));
+      p.epics = p.epics.filter((e) => !gone.has(e.id));
+      epicChanged(p, into, "epics merged into it");
+      into.by = "human";
+      detail = `${others.map((o) => o.name).join(", ")} → ${into.name}`;
+      break;
+    }
+    case "move-epic": {
+      const e = epic(raw.id);
+      e.areaId = area(raw.toAreaId).id;
+      detail = `${e.name} → ${area(raw.toAreaId).name}`;
+      break;
+    }
+    case "delete-epic": {
+      const e = epic(raw.id);
+      p.epics = p.epics.filter((x) => x.id !== e.id);
+      detail = `${e.name}; its ${e.functionalityIds.length} functionalities have no epic now`;
+      break;
+    }
+    case "approve-epic": {
+      const e = epic(raw.id);
+      if (!e.functionalityIds.length) throw new ReviewError("An empty epic can't be approved.");
+      const b = breakdown(p, inv);
+      if (!b.complete) {
+        const why = b.unplacedEntries.length
+          ? `${b.unplacedEntries.length} entry point${b.unplacedEntries.length > 1 ? "s are" : " is"} not in a functionality yet`
+          : `${b.withoutEpic.length} functionalit${b.withoutEpic.length > 1 ? "ies are" : "y is"} not in an epic yet`;
+        throw new ReviewError(`Finish the breakdown first: ${why}. Epics are approved against the complete list of functionalities.`);
+      }
+      e.status = "approved";
+      e.approvedAt = new Date().toISOString();
+      detail = e.name;
+      break;
+    }
+    case "reopen-epic": {
+      const e = epic(raw.id);
+      e.status = "draft";
+      e.approvedAt = undefined;
+      detail = e.name;
+      break;
+    }
+    case "new-area": {
       const name = text(raw.name, "name", 120);
-      const base = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "domain";
-      let id = base;
-      for (let i = 2; p.domains.some((d) => d.id === id); i++) id = `${base}-${i}`;
-      p.domains.push({ id, name, description: optText(raw.description, 1000) ?? "", features: [] });
+      let id = slug(name);
+      for (let i = 2; p.areas.some((a) => a.id === id); i++) id = `${slug(name)}-${i}`;
+      p.areas.push({ id, name, description: optText(raw.description, 1000) ?? "" });
       detail = name;
       break;
     }
-    case "rename-domain": {
-      const d = domain(raw.domainId);
-      const before = d.name;
-      d.name = text(raw.name, "name", 120);
-      if (raw.description !== undefined) d.description = optText(raw.description, 1000) ?? "";
-      detail = `${before} → ${d.name}`;
+    case "edit-area": {
+      const a = area(raw.id);
+      if (raw.name !== undefined) a.name = text(raw.name, "name", 120);
+      if (raw.description !== undefined) a.description = optText(raw.description, 1000) ?? "";
+      detail = a.name;
       break;
     }
-    case "delete-domain": {
-      const d = domain(raw.domainId);
-      if (d.features.length) throw new ReviewError("move or delete this domain's features first");
-      p.domains = p.domains.filter((x) => x.id !== d.id);
-      detail = d.name;
+    case "delete-area": {
+      const a = area(raw.id);
+      if (p.epics.some((e) => e.areaId === a.id)) throw new ReviewError("Move or delete this area's epics first.");
+      p.areas = p.areas.filter((x) => x.id !== a.id);
+      detail = a.name;
       break;
     }
-    case "edit-entry": {
-      if (!known.has(raw.entryId)) throw new ReviewError(`not an entry point: ${raw.entryId}`);
-      const note = p.entries[raw.entryId] ?? { title: raw.entryId, summary: "", actor: "User", by: "human" as const };
-      if (raw.title !== undefined) note.title = text(raw.title, "title", 200);
-      if (raw.summary !== undefined) note.summary = optText(raw.summary, 2000) ?? "";
-      note.by = "human";
-      p.entries[raw.entryId] = note;
-      detail = note.title;
-      break;
-    }
-    case "dismiss-note": {
-      const before = p.notes.length;
-      p.notes = p.notes.filter((n) => n.id !== raw.noteId);
-      if (p.notes.length === before) throw new ReviewError(`no note ${raw.noteId}`);
-      log(p, "note dismissed", raw.noteId);
-      return "note dismissed";
-    }
-    default:
-      throw new ReviewError(`unknown operation ${(raw as { op?: string }).op}`);
-  }
-  if (p.approval && raw.op !== "edit-entry") {
-    p.approval = undefined;
-    log(p, "gate reopened", "the feature tree changed after it was approved");
-  }
-  log(p, raw.op, detail);
-  return detail;
-}
-
-export function approveTree(p: Project, inv: Inventory): void {
-  const c = coverage(p, inv);
-  if (!c.complete) {
-    const why = c.total === 0 ? "the inventory has no entry points" : c.unassigned.length ? `${c.unassigned.length} entry point${c.unassigned.length > 1 ? "s are" : " is"} not in any feature` : `${c.duplicated.length} entry points are in more than one feature`;
-    throw new ReviewError(`The tree can't be approved yet: ${why}.`);
-  }
-  p.approval = { at: new Date().toISOString(), sha: inv.sha };
-  log(p, "tree approved", `${c.inScope} entry points in scope, ${c.outOfScope} out of scope`);
-}
-
-// ---------------------------------------------------------------- backlog
-
-export type BacklogOp =
-  | { op: "edit-epic"; epicId: string; title?: string; description?: string }
-  | { op: "set-epic"; epicId: string; status: "approved" | "rejected" | "draft" }
-  | { op: "approve-all"; epicId: string }
-  | { op: "delete-epic"; epicId: string }
-  | { op: "edit-story"; epicId: string; storyId: string; title?: string; userStory?: string; technical?: string; acceptance?: string[]; size?: "S" | "M" | "L" }
-  | { op: "set-story"; epicId: string; storyId: string; status: "approved" | "rejected" | "draft" }
-  | { op: "add-story"; epicId: string; title: string; userStory?: string; technical?: string; acceptance?: string[] }
-  | { op: "delete-story"; epicId: string; storyId: string };
-
-export function applyBacklogOp(p: Project, raw: BacklogOp): string {
-  const epic: Epic = need(p.epics.find((e) => e.id === raw.epicId), `no epic ${raw.epicId}`);
-  const story = (id: string): Story => need(epic.stories.find((s) => s.id === id), `no story ${id}`);
-  const status = (v: unknown) => {
-    if (v !== "approved" && v !== "rejected" && v !== "draft") throw new ReviewError("status must be approved, rejected or draft");
-    return v;
-  };
-  let detail: string;
-  switch (raw.op) {
-    case "edit-epic":
-      if (raw.title !== undefined) epic.title = text(raw.title, "title", 200);
-      if (raw.description !== undefined) epic.description = optText(raw.description) ?? "";
-      epic.by = "human";
-      detail = epic.title;
-      break;
-    case "set-epic":
-      epic.status = status(raw.status);
-      if (epic.status === "rejected") for (const s of epic.stories) if (s.status === "approved") s.status = "draft";
-      detail = `${epic.title}: ${epic.status}`;
-      break;
-    case "approve-all": {
-      let n = 0;
-      for (const s of epic.stories) if (s.status === "draft") {
-        s.status = "approved";
-        n++;
-      }
-      epic.status = "approved";
-      detail = `${epic.title}: epic and ${n} stories approved`;
-      break;
-    }
-    case "delete-epic":
-      p.epics = p.epics.filter((e) => e.id !== epic.id);
-      detail = epic.title;
-      break;
     case "edit-story": {
-      const s = story(raw.storyId);
+      const e = epic(raw.epicId);
+      const s = need(e.stories.find((x) => x.id === raw.storyId), `no story ${raw.storyId}`);
       if (raw.title !== undefined) s.title = text(raw.title, "title", 200);
       if (raw.userStory !== undefined) s.userStory = optText(raw.userStory) ?? "";
       if (raw.technical !== undefined) s.technical = optText(raw.technical, 12000) ?? "";
-      if (raw.acceptance !== undefined) s.acceptance = ids(raw.acceptance, "acceptance").map((a) => a.trim()).filter(Boolean).slice(0, 20);
+      if (raw.acceptance !== undefined) s.acceptance = list(raw.acceptance, "acceptance").map((x) => x.trim()).filter(Boolean).slice(0, 20);
       if (raw.size !== undefined) {
         if (!["S", "M", "L"].includes(raw.size)) throw new ReviewError("size must be S, M or L");
         s.size = raw.size;
@@ -252,23 +247,19 @@ export function applyBacklogOp(p: Project, raw: BacklogOp): string {
       detail = s.title;
       break;
     }
-    case "set-story": {
-      const s = story(raw.storyId);
-      s.status = status(raw.status);
-      if (s.status === "approved" && epic.status === "rejected") epic.status = "draft";
-      detail = `${s.title}: ${s.status}`;
-      break;
-    }
     case "add-story": {
-      const s: Story = { id: newId("s"), title: text(raw.title, "title", 200), userStory: optText(raw.userStory) ?? "", technical: optText(raw.technical, 12000) ?? "", acceptance: raw.acceptance ? ids(raw.acceptance, "acceptance").filter(Boolean) : [], elements: [], entries: [], dependsOn: [], size: "M", status: "draft", by: "human" };
-      epic.stories.push(s);
+      const e = epic(raw.epicId);
+      if (e.status !== "approved") throw new ReviewError("Approve the epic before adding stories.");
+      const s: Story = { id: newId("s"), title: text(raw.title, "title", 200), userStory: optText(raw.userStory) ?? "", technical: "", acceptance: [], elements: [], entries: [], dependsOn: [], size: "M", by: "human" };
+      e.stories.push(s);
       detail = s.title;
       break;
     }
     case "delete-story": {
-      const s = story(raw.storyId);
-      epic.stories = epic.stories.filter((x) => x.id !== s.id);
-      for (const o of epic.stories) o.dependsOn = o.dependsOn.filter((d) => d !== s.id);
+      const e = epic(raw.epicId);
+      const s = need(e.stories.find((x) => x.id === raw.storyId), `no story ${raw.storyId}`);
+      e.stories = e.stories.filter((x) => x.id !== s.id);
+      for (const o of e.stories) o.dependsOn = o.dependsOn.filter((d) => d !== s.id);
       detail = s.title;
       break;
     }
@@ -287,48 +278,50 @@ function csvCell(v: string): string {
   return /[",\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v;
 }
 
-function citations(story: Story, inv: Inventory | undefined): string[] {
-  const byId = new Map(inv?.elements.map((e) => [e.id, e]) ?? []);
-  return story.elements.map((id) => {
-    const el = byId.get(id);
-    return el ? `${el.name} (${el.file}:${el.line})` : id;
-  });
-}
-
-function storyDescription(story: Story, epic: Epic, inv: Inventory | undefined, byId: Map<string, Story>): string {
-  const parts = [story.userStory, "", "Technical", story.technical];
+function storyDescription(story: Story, inv: Inventory | undefined, byId: Map<string, Story>, target: string): string {
+  const elements = new Map(inv?.elements.map((e) => [e.id, e]) ?? []);
+  const parts = [story.userStory];
+  if (story.technical) parts.push("", "Technical", story.technical);
   if (story.acceptance.length) parts.push("", "Acceptance criteria", ...story.acceptance.map((a) => `- ${a}`));
-  const code = citations(story, inv);
-  if (code.length) parts.push("", "Code", ...code.map((c) => `- ${c}`));
+  const code = story.elements.map((id) => elements.get(id)).filter((e) => !!e).map((e) => `- ${e.name} (${e.file}:${e.line})`);
+  if (code.length) parts.push("", "Code", ...code);
   const deps = story.dependsOn.map((d) => byId.get(d)?.title).filter(Boolean);
   if (deps.length) parts.push("", "Depends on", ...deps.map((d) => `- ${d}`));
-  if (epic.mode === "migrate" && epic.target) parts.push("", `Target: ${epic.target}`);
+  if (target) parts.push("", `Target: ${target}`);
   return parts.join("\n");
 }
 
-export function exportBacklog(p: Project, inv: Inventory | undefined, format: "csv" | "md", opts: { drafts?: boolean } = {}): string {
-  const keep = (s: { status: string }) => s.status === "approved" || (opts.drafts && s.status === "draft");
-  const epics = p.epics.filter(keep);
+function epicDescription(p: Project, e: Epic): string {
+  const fs = p.functionalities.filter((f) => e.functionalityIds.includes(f.id));
+  return [e.description, "", "Functionalities", ...fs.map((f) => `- ${f.name}${f.description ? `: ${f.description}` : ""}`)].join("\n");
+}
+
+/** Approved epics (with their stories, if written) as a Jira CSV import or Markdown. */
+export function exportEpics(p: Project, inv: Inventory | undefined, format: "csv" | "md"): string {
+  const epics = p.epics.filter((e) => e.status === "approved");
+  const areaName = (id: string) => p.areas.find((a) => a.id === id)?.name ?? "";
   if (format === "csv") {
-    // Jira's CSV importer: Issue Id and Parent Id link stories to their epic.
+    // Jira's CSV importer: Issue Id and Parent Id link stories to their epic; the area is a label.
     const rows = [["Issue Id", "Parent Id", "Issue Type", "Summary", "Description", "Labels", "Story Points"]];
     let n = 1;
     for (const e of epics) {
       const epicNo = String(n++);
-      const domain = p.domains.find((d) => d.id === e.domainId)?.name ?? "";
-      const label = `cartograph ${domain}`.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-");
-      rows.push([epicNo, "", "Epic", e.title, e.description, label, ""]);
+      const label = slug(areaName(e.areaId));
+      rows.push([epicNo, "", "Epic", e.name, epicDescription(p, e), label, ""]);
       const byId = new Map(e.stories.map((s) => [s.id, s]));
-      for (const s of e.stories.filter(keep)) rows.push([String(n++), epicNo, "Story", s.title, storyDescription(s, e, inv, byId), label, String(POINTS[s.size])]);
+      for (const s of e.stories) rows.push([String(n++), epicNo, "Story", s.title, storyDescription(s, inv, byId, e.storiesFor?.target ?? ""), label, String(POINTS[s.size])]);
     }
     return rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
   }
-  const out = [`# ${p.repo.name} backlog`, "", `${p.summary}`, "", `Generated by Cartograph V2 from commit ${p.sha.slice(0, 7)}${p.approval ? `, feature tree approved ${p.approval.at.slice(0, 10)}` : ""}.`, ""];
-  for (const e of epics) {
-    out.push(`## Epic: ${e.title}`, "", e.description, "");
-    const byId = new Map(e.stories.map((s) => [s.id, s]));
-    for (const s of e.stories.filter(keep)) {
-      out.push(`### ${s.title} (${s.size})`, "", storyDescription(s, e, inv, byId).replace(/^(Technical|Acceptance criteria|Code|Depends on)$/gm, "**$1**"), "");
+  const out = [`# ${p.repo.name}: epics`, "", p.summary, "", `Cartograph V2, commit ${p.sha.slice(0, 7)}${p.target ? `, target ${p.target}` : ""}.`, ""];
+  for (const a of p.areas) {
+    const list = epics.filter((e) => e.areaId === a.id);
+    if (!list.length) continue;
+    out.push(`## ${a.name}`, "");
+    for (const e of list) {
+      out.push(`### Epic: ${e.name}`, "", epicDescription(p, e).replace(/^Functionalities$/m, "**Functionalities**"), "");
+      const byId = new Map(e.stories.map((s) => [s.id, s]));
+      for (const s of e.stories) out.push(`#### ${s.title} (${s.size})`, "", storyDescription(s, inv, byId, e.storiesFor?.target ?? "").replace(/^(Technical|Acceptance criteria|Code|Depends on)$/gm, "**$1**"), "");
     }
   }
   return out.join("\n");

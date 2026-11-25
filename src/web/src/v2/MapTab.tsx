@@ -1,6 +1,6 @@
-// Map: V1's architecture map of the same repository, the big picture next to
-// the inventory's detail. Only the canvas and a node panel; the hackathon
-// features (why, tours, drift, sponsors) stay in V1.
+// Map: the code blueprint read by the parsers, and V1's architecture map of the
+// same repository. Only the canvas and a node panel for the latter; V1's tours,
+// drift and the rest stay in V1.
 import { ReactFlowProvider } from "@xyflow/react";
 import { ExternalLink, Map as MapIcon } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";

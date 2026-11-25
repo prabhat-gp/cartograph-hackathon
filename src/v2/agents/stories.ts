@@ -1,10 +1,10 @@
-// The Story Writer: one approved feature in, one epic with its stories out.
-// The checks after it are code, not a model: citations must be real elements
-// of the feature's slices, and every entry point must be covered by a story
-// (one repair turn asks for the missing ones; rules fill anything left).
+// The Story Writer: one approved epic in, its stories out. The checks after it
+// are code, not a model: citations must be real elements of the epic's slices,
+// and every entry point must be covered by a story (one repair turn asks for
+// the missing ones; rules fill anything left).
 import type { AgentRunStat } from "../../shared/graph";
 import type { Inventory } from "../inventory/types";
-import { type Domain, type Epic, type Feature, type Project, type Story, type StoryMode, newId } from "../project";
+import { type Area, type Epic, type Project, type Story, newId } from "../project";
 import { allSlices, renderSlice } from "../slices";
 import { STORY_WRITER_PROMPT, StoryWriterSchema } from "./prompts";
 import { type RunOptions, runV2Agent } from "./run";
@@ -15,20 +15,21 @@ type Draft = z.infer<typeof StoryWriterSchema>["stories"][number];
 export interface WriteInput {
   inv: Inventory;
   project: Project;
-  domain: Domain;
-  feature: Feature;
+  area: Area | undefined;
+  epic: Epic;
   excerpts: Map<string, string>;
-  mode: StoryMode;
-  target?: string;
+  /** The stack to rebuild on; empty means document and improve as built. */
+  target: string;
 }
 
-export async function writeStories(input: WriteInput, opts: RunOptions = {}): Promise<{ epic: Epic; stats: AgentRunStat[] }> {
-  const { inv, project, domain, feature } = input;
+export async function writeStories(input: WriteInput, opts: RunOptions = {}): Promise<{ stories: Story[]; notes: string[]; stats: AgentRunStat[] }> {
+  const { inv, project, area, epic } = input;
+  const functionalities = project.functionalities.filter((f) => epic.functionalityIds.includes(f.id));
   const stats: AgentRunStat[] = [];
   const run: RunOptions = { ...opts, stats };
   const byId = new Map(inv.elements.map((e) => [e.id, e]));
   const slices = allSlices(inv);
-  const entryIds = feature.entryIds.filter((id) => slices.has(id));
+  const entryIds = functionalities.flatMap((f) => f.entryIds).filter((id) => slices.has(id));
   const entryRef = new Map(entryIds.map((id, i) => [id, `e${i + 1}`]));
   const refEntry = new Map([...entryRef].map(([id, r]) => [r, id]));
   const elRef = new Map<string, string>();
@@ -37,31 +38,34 @@ export async function writeStories(input: WriteInput, opts: RunOptions = {}): Pr
     return elRef.get(id)!;
   };
   const refEl = () => new Map([...elRef].map(([id, r]) => [r, id]));
-  const modeLine = input.mode === "migrate" ? `Mode: migrate to ${input.target || "the target stack"}` : "Mode: as-is";
+  const targetLine = input.target ? `Target: rebuild on ${input.target}` : "Target: none (document and improve as built)";
   const body = entryIds.map((id) => {
     const note = project.entries[id];
     const code = input.excerpts.get(id);
     return `ENTRY ${entryRef.get(id)}: ${note?.title ?? id}\n  ${note?.summary ?? ""} (actor: ${note?.actor ?? "User"})\n${renderSlice(slices.get(id)!, byId, ref)}${code ? `\n  code:\n${code.split("\n").slice(0, 20).map((l) => `    ${l}`).join("\n")}` : ""}`;
   });
-  const prompt = [modeLine, `Application: ${project.repo.name} (${project.stack.join(", ")}) — ${project.summary}`, `Domain: ${domain.name} — ${domain.description}`, `Feature: ${feature.name} — ${feature.description}`, "", ...body].join("\n").slice(0, 90_000);
+  const prompt = [
+    targetLine,
+    `Application: ${project.repo.name} (${project.stack.join(", ")}) — ${project.summary}`,
+    `Area: ${area?.name ?? "—"}`,
+    `Epic: ${epic.name} — ${epic.description}`,
+    `Functionalities: ${functionalities.map((f) => `${f.name} (${f.entryIds.map((id) => entryRef.get(id)).filter(Boolean).join(", ")})`).join("; ")}`,
+    "",
+    ...body,
+  ].join("\n").slice(0, 90_000);
 
-  let epicTitle = feature.name;
-  let epicDescription = feature.description;
   let drafts: Draft[] = [];
-  let by: Epic["by"] = "agent";
   const epicNotes: string[] = [];
   try {
-    opts.onProgress?.(`Story Writer · ${feature.name}: ${entryIds.length} entry points, ${elRef.size} code elements`);
-    const out = await runV2Agent("story-writer", `story-writer ${feature.name}`, STORY_WRITER_PROMPT, StoryWriterSchema, prompt, run);
-    epicTitle = out.epic.title.trim() || epicTitle;
-    epicDescription = out.epic.description.trim() || epicDescription;
+    opts.onProgress?.(`Story Writer · ${epic.name}: ${entryIds.length} entry points, ${elRef.size} code elements`);
+    const out = await runV2Agent("story-writer", `story-writer ${epic.name}`, STORY_WRITER_PROMPT, StoryWriterSchema, prompt, run);
     drafts = out.stories;
     const covered = new Set(drafts.flatMap((s) => s.entries));
     const missing = [...refEntry.keys()].filter((r) => !covered.has(r));
     if (missing.length) {
       opts.onProgress?.(`Reviewer · ${missing.length} entry points have no story; asking for them`);
       try {
-        const more = await runV2Agent("story-writer", `story-writer ${feature.name} (missing)`, STORY_WRITER_PROMPT, StoryWriterSchema,
+        const more = await runV2Agent("story-writer", `story-writer ${epic.name} (missing)`, STORY_WRITER_PROMPT, StoryWriterSchema,
           `${prompt}\n\nStories already written: ${drafts.map((s) => `${s.ref} ${s.title}`).join("; ")}\nWrite stories ONLY for these entry points, which no story covers yet: ${missing.join(", ")}. Number the new stories from s${drafts.length + 1}.`, run);
         drafts.push(...more.stories.map((s, i) => ({ ...s, ref: drafts.some((d) => d.ref === s.ref) ? `s${drafts.length + i + 1}` : s.ref })));
       } catch (error) {
@@ -71,8 +75,7 @@ export async function writeStories(input: WriteInput, opts: RunOptions = {}): Pr
     }
   } catch (error) {
     opts.signal?.throwIfAborted();
-    by = "rule";
-    epicNotes.push(`The Story Writer failed (${(error as Error).message.slice(0, 80)}). These stories were made by rule from the inventory: rewrite them before approving.`);
+    epicNotes.push(`The Story Writer failed (${(error as Error).message.slice(0, 80)}). These stories were made by rule from the inventory; edit them or write them again once the model is reachable.`);
   }
 
   // ------------------------------------------------------------ checks (code, not a model)
@@ -90,7 +93,6 @@ export async function writeStories(input: WriteInput, opts: RunOptions = {}): Pr
     d.technical = clean(d.technical);
     d.acceptance = d.acceptance.map(clean);
   }
-  epicDescription = clean(epicDescription);
   const storyIds = new Map<string, string>();
   const stories: Story[] = drafts.map((d) => {
     const id = newId("s");
@@ -104,7 +106,7 @@ export async function writeStories(input: WriteInput, opts: RunOptions = {}): Pr
       cited.push(...(entries.length ? entries : entryIds.slice(0, 1)));
       notes.push("The Story Writer cited no existing code; linked to the entry points instead.");
     }
-    return { id, title: d.title.trim(), userStory: d.userStory.trim(), technical: d.technical.trim(), acceptance: d.acceptance.map((a) => a.trim()).filter(Boolean), elements: [...new Set(cited)], entries, dependsOn: d.dependsOn, size: d.size, status: "draft", by: "agent", ...(notes.length ? { notes } : {}) };
+    return { id, title: d.title.trim(), userStory: d.userStory.trim(), technical: d.technical.trim(), acceptance: d.acceptance.map((a) => a.trim()).filter(Boolean), elements: [...new Set(cited)], entries, dependsOn: d.dependsOn, size: d.size, by: "agent", ...(notes.length ? { notes } : {}) };
   });
   for (const s of stories) s.dependsOn = s.dependsOn.map((r) => storyIds.get(r)).filter((x): x is string => !!x && x !== s.id);
   const covered = new Set(stories.flatMap((s) => s.entries));
@@ -116,31 +118,16 @@ export async function writeStories(input: WriteInput, opts: RunOptions = {}): Pr
     stories.push({
       id: newId("s"),
       title: note?.title ?? el.name,
-      userStory: `As a ${note?.actor ?? "user"}, I want to ${(note?.title ?? el.name).replace(/^./, (c) => c.toLowerCase())}, so that ${feature.name.toLowerCase()} works end to end.`,
-      technical: `${input.mode === "migrate" ? `Rebuild on ${input.target || "the target stack"}: ` : ""}${slice.steps.slice(0, 12).map((s) => byId.get(s.id)?.name).filter(Boolean).join(" → ")}.`,
+      userStory: `As a ${note?.actor ?? "user"}, I want to ${(note?.title ?? el.name).replace(/^./, (c) => c.toLowerCase())}, so that ${epic.name.toLowerCase()} works end to end.`,
+      technical: `${input.target ? `Rebuild on ${input.target}: ` : ""}${slice.steps.slice(0, 12).map((s) => byId.get(s.id)?.name).filter(Boolean).join(" → ")}.`,
       acceptance: ["The behaviour matches the existing implementation for the main path.", "Errors are handled and shown to the user.", "Automated tests cover the main path."],
       elements: slice.steps.slice(0, 12).map((s) => s.id),
       entries: [id],
       dependsOn: [],
       size: slice.steps.length > 25 ? "L" : slice.steps.length > 8 ? "M" : "S",
-      status: "draft",
       by: "rule",
-      notes: ["Made by rule from the inventory because no story covered this entry point. Rewrite before approving."],
+      notes: ["Made by rule from the inventory because no story covered this entry point. Edit it or write the stories again."],
     });
   }
-  const epic: Epic = {
-    id: newId("ep"),
-    featureId: feature.id,
-    domainId: domain.id,
-    title: epicTitle,
-    description: epicDescription,
-    status: "draft",
-    mode: input.mode,
-    ...(input.mode === "migrate" && input.target ? { target: input.target } : {}),
-    stories,
-    createdAt: new Date().toISOString(),
-    by,
-    ...(epicNotes.length ? { notes: epicNotes } : {}),
-  };
-  return { epic, stats };
+  return { stories, notes: epicNotes, stats };
 }
