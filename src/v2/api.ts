@@ -5,6 +5,7 @@
 //   POST /scan             {repo, branch?}  clone + inventory (no model)
 //   GET  /jobs/:id                          job progress
 //   GET  /projects/:key                     breakdown, connections, entry index
+//   GET  /projects/:key/architecture        modules and outside systems, read from the code
 //   GET  /projects/:key/blueprint           the code drawn (?entry= | ?functionality= | ?epic= | ?area=)
 //   GET  /projects/:key/elements            search the inventory (?q=&kind=&view=unreached)
 //   GET  /projects/:key/elements/:id        one element: links, slice, code
@@ -17,6 +18,7 @@
 import express, { type Request, type Response, type Router } from "express";
 import { resolveRepo } from "../server/repo";
 import { assertPublicRepo, isRemote, localRepoAllowed, takeMapBudget, takeVisitorCall, visitorOf, withCaller } from "../server/security";
+import { buildArchitecture } from "./architecture";
 import { buildBlueprint } from "./blueprint";
 import { connections } from "./connections";
 import type { InventoryElement } from "./inventory/types";
@@ -135,6 +137,14 @@ export function v2Router(): Router {
     if (focus && !focus.length) return fail(res, 404, "Nothing to draw for that selection.");
     const limit = Math.min(400, Math.max(20, Number(req.query.limit) || 160));
     res.json(buildBlueprint(inv, { focus, limit }));
+  }));
+
+  r.get("/projects/:key/architecture", guard((req, res) => {
+    const p = project(req, res);
+    if (!p) return;
+    const inv = inventory(p, res);
+    if (!inv) return;
+    res.json(buildArchitecture(inv, p.repo));
   }));
 
   r.get("/projects/:key/elements", guard((req, res) => {

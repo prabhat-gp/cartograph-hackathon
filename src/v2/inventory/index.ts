@@ -6,7 +6,8 @@ import { parseJsp, parseTemplate } from "./jsp";
 import { parseImpex } from "./impex";
 import { linkInventory } from "./link";
 import { type TsModule, parseTs } from "./react";
-import { ENTRY_KINDS, type ElementKind, type Inventory, type InventoryElement, type InventoryFile, type InventoryLink, type PendingRef, type SourceFile } from "./types";
+import { detectSystems } from "./systems";
+import { ENTRY_KINDS, type ElementKind, type Inventory, type InventoryElement, type InventoryFile, type InventoryLink, type InventoryModule, type PendingRef, type SourceFile } from "./types";
 import { parseXml } from "./xml";
 
 /** Not the application's own code: dependencies, build output, generated and SAP platform code, tests. */
@@ -49,6 +50,33 @@ function detectStack(files: SourceFile[], elements: InventoryElement[]): string[
   if (anyFile(/\.tsx?$/)) stack.add("TypeScript");
   if (kinds.has("store") && anyContent(/\.[jt]sx?$/, /@reduxjs\/toolkit|from\s+["']redux["']/)) stack.add("Redux");
   return [...stack];
+}
+
+/** Build modules: each directory with its own extensioninfo.xml, pom.xml, build.gradle or package.json. */
+export function detectModules(files: SourceFile[]): InventoryModule[] {
+  const out = new Map<string, InventoryModule>();
+  const dirOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+  const base = (dir: string) => dir.split("/").pop() || "";
+  for (const f of files) {
+    if (fileRole(f.path) === "skip" && !/(^|\/)package\.json$/.test(f.path)) continue;
+    if (/(^|\/)(node_modules|dist|build|target|bin\/platform|bin\/modules)\//.test(f.path)) continue;
+    const dir = dirOf(f.path);
+    const name = /(^|\/)extensioninfo\.xml$/.test(f.path)
+      ? { kind: "sap-extension" as const, name: f.content.match(/<extension\b[^>]*\bname=["']([^"']+)["']/)?.[1] }
+      : /(^|\/)pom\.xml$/.test(f.path)
+        ? { kind: "maven" as const, name: f.content.replace(/<parent>[\s\S]*?<\/parent>/, "").match(/<artifactId>\s*([^<\s]+)\s*<\/artifactId>/)?.[1] }
+        : /(^|\/)build\.gradle(\.kts)?$/.test(f.path)
+          ? { kind: "gradle" as const, name: undefined }
+          : /(^|\/)package\.json$/.test(f.path)
+            ? { kind: "npm" as const, name: (() => { try { return (JSON.parse(f.content) as { name?: string }).name; } catch { return undefined; } })() }
+            : undefined;
+    if (!name) continue;
+    // An SAP extension wins over a build file in the same folder.
+    const prev = out.get(dir);
+    if (prev && prev.kind === "sap-extension") continue;
+    out.set(dir, { dir, name: name.name || base(dir) || "app", kind: name.kind, file: f.path });
+  }
+  return [...out.values()].sort((a, b) => a.dir.localeCompare(b.dir));
 }
 
 export function buildInventory(repo: string, sha: string, files: SourceFile[], extra: { unread?: string[]; read?: string[] } = {}): Inventory {
@@ -127,6 +155,8 @@ export function buildInventory(repo: string, sha: string, files: SourceFile[], e
     links: linked.links,
     entryPoints,
     files: fileRows,
+    modules: detectModules(files),
+    systems: detectSystems(files, linked.elements),
     stats: {
       elements: linked.elements.length,
       links: linked.links.length,

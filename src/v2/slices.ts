@@ -42,6 +42,8 @@ export function sliceOf(inv: Inventory, entry: string, index: { byId: Map<string
     const step = steps[i];
     if (step.depth >= limits.depth || step.entry) continue;
     const el = index.byId.get(step.id);
+    // A flow ends at the data it touches; the data model's own relations aren't part of it.
+    if (step.depth > 0 && el?.kind === "item-type") continue;
     for (const l of index.out.get(step.id) ?? []) {
       // A class's methods only count when the class itself is the behaviour (a listener, a job…).
       if (l.kind === "contains" && !(step.depth === 0 || OPENS_CHILDREN.has(el?.kind ?? ""))) continue;

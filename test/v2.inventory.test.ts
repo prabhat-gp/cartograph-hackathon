@@ -6,6 +6,7 @@ import { humanize, maskTs } from "../src/v2/inventory/lex";
 import type { Inventory } from "../src/v2/inventory/types";
 import { allSlices, unreached } from "../src/v2/slices";
 import { buildBlueprint } from "../src/v2/blueprint";
+import { buildArchitecture } from "../src/v2/architecture";
 
 const FIXTURES = path.join(__dirname, "fixtures", "v2");
 
@@ -173,5 +174,85 @@ describe("lexer", () => {
   it("humanizes code names", () => {
     expect(humanize("applyVoucher")).toBe("Apply voucher");
     expect(humanize("CartPageController")).toBe("Cart page controller");
+  });
+});
+
+describe("architecture read from the code", () => {
+  const inv = buildInventory("acme", "sha", load("accelerator"));
+  const arch = buildArchitecture(inv, { key: "acme", source: "local", name: "acme", location: "/tmp/acme" });
+  const g = arch.graph;
+  const id = (label: string) => g.nodes.find((n) => n.label === label)?.id;
+  const edge = (from: string, to: string) => g.edges.find((e) => e.from === id(from) && e.to === id(to));
+
+  it("draws one box per SAP extension, from extensioninfo.xml", () => {
+    expect(arch.grouping).toBe("modules");
+    expect(inv.modules?.map((m) => m.name).sort()).toEqual(["acmecore", "acmefacades", "acmestorefront"]);
+    for (const m of ["acmecore", "acmefacades", "acmestorefront"]) expect(id(m)).toBeTruthy();
+  });
+
+  it("only draws module arrows the code proves, in the direction the code goes", () => {
+    expect(edge("acmestorefront", "acmefacades")).toBeTruthy();
+    expect(edge("acmefacades", "acmecore")).toBeTruthy();
+    // Core never calls the facades.
+    expect(edge("acmecore", "acmefacades")).toBeUndefined();
+    for (const e of g.edges) expect(e.evidence.length).toBeGreaterThan(0);
+  });
+
+  it("finds the database from the FlexibleSearch code and invents no search engine", () => {
+    const db = inv.systems?.find((s) => s.id === "sys:sap-db");
+    expect(db?.evidence.some((e) => e.file.endsWith("DefaultVoucherDao.java") && !/^\s*import/.test(e.snippet))).toBe(true);
+    expect(edge("acmecore", "SAP Commerce database")).toBeTruthy();
+    expect(inv.systems?.some((s) => s.kind === "search")).toBe(false);
+    expect(g.nodes.some((n) => /test/i.test(n.label))).toBe(false);
+  });
+
+  it("links Java to the item types it queries or handles", () => {
+    const toVoucher = inv.links.filter((l) => l.to === "item:Voucher" && l.from.startsWith("java:"));
+    expect(toVoucher.some((l) => l.from.includes("DefaultVoucherDao"))).toBe(true);
+  });
+});
+
+describe("systems and item types found in any codebase", () => {
+  const src = (p: string, content: string) => ({ path: p, content });
+
+  it("sees annotation-only usage: @Entity, @KafkaListener, @RabbitListener, @JmsListener, @FeignClient", () => {
+    const inv = buildInventory("x", "sha", [
+      src("svc/src/main/java/a/Order.java", "package a;\n@Entity\npublic class Order { }\n"),
+      src("svc/src/main/java/a/OrderEvents.java", "package a;\npublic class OrderEvents {\n  @KafkaListener(topics = \"orders\")\n  public void on(String m) { }\n  @RabbitListener(queues = \"q\")\n  public void rabbit(String m) { }\n  @JmsListener(destination = \"d\")\n  public void jms(String m) { }\n}\n"),
+      src("svc/src/main/java/a/PartnerClient.java", "package a;\n@FeignClient(name = \"partner\", url = \"https://api.partner-payments.com\")\npublic interface PartnerClient { }\n"),
+    ]);
+    const ids = inv.systems?.map((s) => s.id) ?? [];
+    for (const id of ["sys:sql-db", "sys:kafka", "sys:rabbit", "sys:jms", "sys:http:api.partner-payments.com"]) expect(ids).toContain(id);
+  });
+
+  it("cites every module that uses a system, not just the first busy one", () => {
+    const dao = (mod: string, i: number) => src(`${mod}/src/com/x/${mod}/Dao${i}.java`, `package com.x.${mod};\npublic class Dao${i} {\n  void a() { getFlexibleSearchService().search(q); }\n  void b() { getFlexibleSearchService().search(q); }\n}\n`);
+    const ext = (mod: string) => src(`${mod}/extensioninfo.xml`, `<extensioninfo><extension name="${mod}"/></extensioninfo>`);
+    const files = [ext("acore"), ext("zfacades"), ...Array.from({ length: 15 }, (_, i) => dao("acore", i)), dao("zfacades", 99)];
+    const inv = buildInventory("x", "sha", files);
+    const db = inv.systems?.find((s) => s.id === "sys:sap-db");
+    expect(db?.count).toBe(32);
+    const g = buildArchitecture(inv, { key: "x", source: "local", name: "x", location: "/x" }).graph;
+    expect(g.edges.some((e) => e.from === "mod:zfacades" && e.to === "sys:sap-db")).toBe(true);
+  });
+
+  it("doesn't take an extension requiring solrfacetsearch as proof of Solr", () => {
+    const inv = buildInventory("x", "sha", [
+      src("ext/extensioninfo.xml", `<extensioninfo><extension name="ext"><requires-extension name="solrfacetsearch"/></extension></extensioninfo>`),
+      src("ext/src/a/A.java", "package a;\npublic class A { }\n"),
+    ]);
+    expect(inv.systems?.some((s) => s.id === "sys:solr")).toBe(false);
+    const on = buildInventory("x", "sha", [src("config/localextensions.xml", `<hybrisconfig><extensions><extension name='solrfacetsearch' /></extensions></hybrisconfig>`)]);
+    expect(on.systems?.some((s) => s.id === "sys:solr")).toBe(true);
+  });
+
+  it("reads FlexibleSearch queries split over concatenated strings, and JOIN {Type …}", () => {
+    const inv = buildInventory("x", "sha", [
+      src("ext/resources/ext-items.xml", `<items><itemtypes><itemtype code="Order"/><itemtype code="OrderEntry"/></itemtypes></items>`),
+      src("ext/src/a/OrderDao.java", 'package a;\npublic class OrderDao {\n  public void find() {\n    String q = "SELECT {o.pk} " +\n      "FROM {Order AS o " +\n      "LEFT JOIN {OrderEntry AS e} ON {e.order} = {o.pk}}";\n  }\n}\n'),
+    ]);
+    const to = inv.links.filter((l) => l.from.startsWith("java:a.OrderDao")).map((l) => l.to);
+    expect(to).toContain("item:Order");
+    expect(to).toContain("item:OrderEntry");
   });
 });

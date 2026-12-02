@@ -71,6 +71,17 @@ export interface InventoryFile {
   lines: number;
 }
 
+/** A unit the build knows about: an SAP extension, a Maven or Gradle module, an npm package. */
+export interface InventoryModule {
+  /** Directory relative to the repository root ("" for the root). */
+  dir: string;
+  name: string;
+  /** "folder": code outside every build module, grouped by its top-level folder. */
+  kind: "sap-extension" | "maven" | "gradle" | "npm" | "folder";
+  /** The build file that declares it. */
+  file: string;
+}
+
 export interface Inventory {
   version: 1;
   repo: string;
@@ -81,6 +92,10 @@ export interface Inventory {
   links: InventoryLink[];
   entryPoints: string[];
   files: InventoryFile[];
+  /** Build modules, from extensioninfo.xml, pom.xml, build.gradle and package.json. Missing on scans before 2026-12. */
+  modules?: InventoryModule[];
+  /** Databases, search, queues and APIs the code proves it talks to. Missing on scans before 2026-12. */
+  systems?: InventorySystem[];
   stats: {
     elements: number;
     links: number;
@@ -93,6 +108,9 @@ export interface Inventory {
     unresolvedCalls: number;
   };
 }
+
+export type { InventorySystem } from "./systems";
+import type { InventorySystem } from "./systems";
 
 export interface SourceFile {
   path: string;

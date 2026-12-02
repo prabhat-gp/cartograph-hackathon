@@ -133,7 +133,7 @@ export function buildBlueprint(inv: Inventory, opts: { focus?: string[]; limit?:
     for (const [key, e] of edges) {
       const to = nodes.get(e.to)!;
       const from = nodes.get(e.from)!;
-      if (DATA.has(to.kind) && !READERS.has(from.kind) && e.kinds.every((k) => k === "calls" || k === "injects")) edges.delete(key);
+      if (DATA.has(to.kind) && !READERS.has(from.kind) && !DATA.has(from.kind) && e.kinds.every((k) => k === "calls" || k === "injects" || k === "uses")) edges.delete(key);
       else if ((includes.get(e.to) ?? 0) >= 4 && e.kinds.every((k) => k === "includes")) {
         to.sharedBy = includes.get(e.to);
         edges.delete(key);

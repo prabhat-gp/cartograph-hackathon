@@ -259,6 +259,8 @@ export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
   }
   decls.sort((a, b) => a.kw - b.kw);
   const typeOf = new Map<Decl, JavaType>();
+  /** Code ranges of types and method bodies, to say which one a line sits in. */
+  const scopes: { id: string; open: number; close: number }[] = [];
 
   for (const d of decls) {
     const outerDecl = [...decls].reverse().find((o) => o !== d && o.open < d.kw && o.close > d.close);
@@ -400,7 +402,9 @@ export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
     }
 
     // ---------------------------------------------------------- method bodies
+    scopes.push({ id: type.id, open: d.open, close: d.close });
     for (const { method, open, close, params } of methodBodies) {
+      scopes.push({ id: method.id, open, close });
       const body = code.slice(open, close + 1);
       const locals = new Map<string, string>();
       for (const v of body.matchAll(/(?<![\w$.])([A-Z][\w$]*(?:\.[A-Z][\w$]*)*)(?:<[^;(){}]*?>)?(?:\[\])?\s+([a-z_$][\w$]*)\s*(?=[=;:,)])/g)) locals.set(v[2], v[1]);
@@ -481,6 +485,40 @@ export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
         }
       }
     }
+  }
+  // ---------------------------------------------------------- SAP Commerce item types
+  // Code that queries or handles an item type: FlexibleSearch text ("FROM {Voucher}")
+  // and the generated model classes (VoucherModel). The linker keeps only the ones
+  // with an item type declared in an items.xml, so plain "…Model" classes elsewhere
+  // never link to anything.
+  const scopeAt = (pos: number) => {
+    let best: (typeof scopes)[number] | undefined;
+    for (const sc of scopes) if (sc.open <= pos && pos <= sc.close && (!best || sc.open >= best.open)) best = sc;
+    return best?.id;
+  };
+  const seen = new Set<string>();
+  const itemRef = (pos: number, typeCode: string) => {
+    const from = scopeAt(pos);
+    if (!from || seen.has(`${from}>${typeCode}`)) return;
+    seen.add(`${from}>${typeCode}`);
+    pending.push({ type: "item-ref", from, typeCode, kind: "uses", file: file.path, line: m.lineAt(pos) });
+  };
+  // A query is often split over several literals joined with "+": read each chain as one string.
+  const chains: { start: number; value: string }[] = [];
+  let prevEnd = -1;
+  for (const lit of [...m.literals].sort((a, b) => a.start - b.start)) {
+    const prev = chains.at(-1);
+    if (prev && prevEnd >= 0 && /^\s*\+\s*$/.test(code.slice(prevEnd, lit.start))) prev.value += lit.value;
+    else chains.push({ start: lit.start, value: lit.value });
+    prevEnd = lit.end;
+  }
+  for (const chain of chains) {
+    if (!/\bFROM\s*\{/i.test(chain.value)) continue;
+    for (const t of chain.value.matchAll(/(?:\bFROM\s*\{\s*|\bJOIN\s+\{?\s*)([A-Za-z_]\w*)/gi)) itemRef(chain.start, t[1]);
+  }
+  for (const t of code.matchAll(/(?<![\w$.])([A-Z][\w$]*?)Model\b/g)) {
+    if (/^(Abstract|Item|Generic)$/.test(t[1])) continue;
+    itemRef(t.index, t[1]);
   }
   return { elements, links, pending, unit };
 }
