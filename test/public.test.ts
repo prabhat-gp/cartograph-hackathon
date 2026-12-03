@@ -1,7 +1,7 @@
 // Public mode (a hosted demo): visitors may only map public GitHub repos, and
 // each visitor's expensive tool calls are limited per hour.
 import type { Request } from "express";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 process.env.CARTOGRAPH_PUBLIC = "1";
 const { assertPublicRepo, takeVisitorCall, withCaller } = await import("../src/server/security");
@@ -40,5 +40,18 @@ describe("per-visitor limits", () => {
 
   it("doesn't limit tools that spend nothing", () => {
     for (let i = 0; i < 100; i++) expect(takeVisitorCall("203.0.113.9", "cartograph_graph")).toBe(true);
+  });
+});
+
+describe("daily run budgets", () => {
+  it("counts V1 maps and V2 runs separately", async () => {
+    process.env.CARTOGRAPH_MAX_MAPS_PER_DAY = "1";
+    process.env.CARTOGRAPH_MAX_V2_RUNS_PER_DAY = "1";
+    vi.resetModules();
+    const { takeMapBudget } = await import("../src/server/security");
+    expect(takeMapBudget("map")).toBe(true);
+    expect(takeMapBudget("map")).toBe(false);
+    expect(takeMapBudget("v2")).toBe(true);
+    expect(takeMapBudget("v2")).toBe(false);
   });
 });

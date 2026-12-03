@@ -107,7 +107,7 @@ export function Functionalities({ ctx }: { ctx: ProjectContext }) {
           <BreakdownLine ctx={ctx} />
         </div>
         <div className="flex gap-2">
-          <Button size="sm" variant="ghost" disabled={ctx.busy} title="Run the agents again over every entry point (your edits are replaced)" onClick={() => void ctx.runJob(`/projects/${ctx.repoKey}/analyze`, { full: true })}>Start over</Button>
+          <Button size="sm" variant="ghost" disabled={ctx.busy} title="Run the agents again over every entry point (your edits are replaced)" onClick={() => { if (window.confirm("Start over? The agents redo the whole breakdown, and your edits, approved epics and written stories are replaced.")) void ctx.runJob(`/projects/${ctx.repoKey}/analyze`, { full: true }); }}>Start over</Button>
           {b.unplacedEntries.length > 0 && <Button size="sm" disabled={ctx.busy} onClick={() => void ctx.runJob(`/projects/${ctx.repoKey}/analyze`, {})}><Sparkles size={13} /> Place the {b.unplacedEntries.length} new</Button>}
           <Button size="sm" variant="primary" onClick={() => ctx.goTab("epics")}>Epics →</Button>
         </div>

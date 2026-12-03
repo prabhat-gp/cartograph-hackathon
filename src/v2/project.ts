@@ -116,12 +116,16 @@ const inventories = new Map<string, Inventory>();
 
 async function writeAtomic(file: string, text: string): Promise<void> {
   await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   await writeFile(tmp, text);
   await rename(tmp, file);
 }
 
+/** A key names a file; one from a request must not be able to leave the v2 folder. */
+const safeKey = (key: string) => /^[\w.-]+$/.test(key) && !key.includes("..");
+
 export function loadProject(key: string): Project | undefined {
+  if (!safeKey(key)) return undefined;
   if (projects.has(key)) return projects.get(key);
   const file = projectFile(key);
   if (!existsSync(file)) return undefined;
@@ -148,6 +152,7 @@ export function listProjects(): Project[] {
 }
 
 export function loadInventory(key: string): Inventory | undefined {
+  if (!safeKey(key)) return undefined;
   if (inventories.has(key)) return inventories.get(key);
   const file = inventoryFile(key);
   if (!existsSync(file)) return undefined;

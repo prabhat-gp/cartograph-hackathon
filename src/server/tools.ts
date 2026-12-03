@@ -23,7 +23,7 @@ import { activeJob, activeJobs, getJob, startMapJob, startReviewJob } from "./jo
 import { resolveRepo } from "./repo";
 import { assertPublicRepo, localRepoAllowed } from "./security";
 import { sponsorStatus } from "./status";
-import { findRepo, listDrift, listRepos, loadGraph, readDoc, saveGraph, writeDoc } from "./store";
+import { findRepo, getRepo, listDrift, listRepos, loadGraph, readDoc, saveGraph, writeDoc } from "./store";
 
 export interface ToolOutput {
   /** Text the model reads. */
@@ -90,10 +90,23 @@ export async function cartographHome(args: { repo?: string }): Promise<ToolOutpu
   };
 }
 
+/**
+ * The mapped repo a map_repo request means. A full GitHub reference or a path is matched exactly:
+ * the fuzzy name match would take "someone/chai-commerce" for a local folder called chai-commerce.
+ * Only a bare name ("chai-commerce") falls back to it.
+ */
+function mappedRepo(input: string) {
+  try {
+    return getRepo(resolveRepo(input).key);
+  } catch {
+    return findRepo(input);
+  }
+}
+
 export async function mapRepo(args: { repo: string; branch?: string; force?: boolean }): Promise<ToolOutput> {
   // Already mapped (e.g. "chai-commerce")? A remote caller gets the cached map of a
   // local repo, but can never make Cartograph re-read that folder.
-  const known = findRepo(args.repo);
+  const known = mappedRepo(args.repo);
   if (known?.latestSha && known.repo.source === "local" && !localRepoAllowed(known.repo.location)) {
     const graph = loadGraph(known.repo.key)!;
     return {

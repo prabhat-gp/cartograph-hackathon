@@ -100,6 +100,8 @@ export function v2Router(): Router {
       return fail(res, 400, (error as Error).message);
     }
     if (limited(req, res, "v2_scan")) return;
+    const busy = runningJob(repo.key);
+    if (busy && busy.kind !== "scan") return fail(res, 409, `The ${busy.kind === "analyze" ? "agents are working on this breakdown" : "Story Writer is running"}. Scan again when it finishes.`);
     const job = startScan(repo, req.body?.branch ? String(req.body.branch) : undefined);
     res.status(202).json({ jobId: job.id, key: repo.key });
   }));
@@ -199,9 +201,10 @@ export function v2Router(): Router {
     const p = project(req, res);
     if (!p) return;
     if (!loadInventory(p.key)) return fail(res, 400, "Scan the repository first");
-    if (runningJob(p.key)) return res.status(202).json({ jobId: runningJob(p.key)!.id });
+    const busy = runningJob(p.key);
+    if (busy) return busy.kind === "analyze" ? res.status(202).json({ jobId: busy.id }) : fail(res, 409, `A ${busy.kind} job is running for this repository. Try again when it finishes.`);
     if (limited(req, res, "v2_analyze")) return;
-    if (!takeMapBudget()) return fail(res, 429, "Today's budget for model runs is used up. Try again tomorrow.");
+    if (!takeMapBudget("v2")) return fail(res, 429, "Today's budget for model runs is used up (CARTOGRAPH_MAX_V2_RUNS_PER_DAY). Try again tomorrow.");
     const job = startAnalyze(p, { full: !!req.body?.full });
     res.status(202).json({ jobId: job.id });
   }));

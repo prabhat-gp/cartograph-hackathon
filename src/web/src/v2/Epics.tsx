@@ -323,7 +323,7 @@ function EpicPanel({ ctx, e, rank, onOpen, onClose }: { ctx: ProjectContext; e: 
 
       <Section title={`Stories${e.stories.length ? ` · ${e.stories.length}` : ""}`}
         action={e.status === "approved" && (
-          <Button size="sm" variant={e.stories.length && !stale ? "ghost" : "primary"} disabled={writing} onClick={() => void ctx.runJob(`/projects/${ctx.repoKey}/stories`, { epicIds: [e.id] })}>
+          <Button size="sm" variant={e.stories.length && !stale ? "ghost" : "primary"} disabled={writing} onClick={() => { if (e.stories.length && !window.confirm("Rewrite the stories? The ones written now, including any you edited or added, are replaced.")) return; void ctx.runJob(`/projects/${ctx.repoKey}/stories`, { epicIds: [e.id] }); }}>
             {writing ? <><Spinner /> Working…</> : <><Sparkles size={13} /> {e.stories.length ? "Rewrite stories" : "Write stories"}</>}
           </Button>
         )}>

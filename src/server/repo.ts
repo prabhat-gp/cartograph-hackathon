@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { githubEnv } from "../ingest/git";
 import type { CommitInfo, RepoRef } from "../shared/graph";
 import { dataDir } from "./store";
 
@@ -74,10 +75,11 @@ function githubAuth(location: string): string[] {
 }
 
 async function git(cwd: string, args: string[], opts: { input?: string } = {}): Promise<string> {
-  const { stdout } = await exec("git", args, {
+  // core.quotepath=false keeps non-ASCII file names readable in ls-tree and diff output.
+  const { stdout } = await exec("git", ["-c", "core.quotepath=false", ...args], {
     cwd,
     maxBuffer: 256 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() },
     ...(opts.input !== undefined ? { input: opts.input } : {}),
   } as Parameters<typeof exec>[2]);
   return stdout.toString();
@@ -229,7 +231,7 @@ export async function snapshotRepo(
 async function readBlobs(dir: string, objects: string[]): Promise<(string | undefined)[]> {
   if (objects.length === 0) return [];
   const out = await new Promise<Buffer>((resolve, reject) => {
-    const child = execFile("git", ["cat-file", "--batch"], { cwd: dir, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (err, stdout) =>
+    const child = execFile("git", ["cat-file", "--batch"], { cwd: dir, encoding: "buffer", maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() } }, (err, stdout) =>
       err ? reject(err) : resolve(stdout as unknown as Buffer),
     );
     child.stdin?.end(objects.join("\n") + "\n");

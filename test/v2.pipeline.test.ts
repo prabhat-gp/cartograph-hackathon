@@ -103,6 +103,34 @@ describe("analysis", () => {
     expect(Object.values(p.entries).every((e) => e.by === "rule" && e.title)).toBe(true);
   });
 
+  it("reopens an approved epic that gains a functionality in a later run", async () => {
+    const p = await analysed();
+    const cart = p.epics.find((e) => e.name === "Cart")!;
+    applyEdit(p, inv, { op: "approve-epic", id: cart.id });
+    // Pretend the last entry point of the cart was never placed, then run the agents for new entry points.
+    const f = p.functionalities.find((x) => cart.functionalityIds.includes(x.id))!;
+    cart.functionalityIds = cart.functionalityIds.filter((id) => id !== f.id);
+    p.functionalities = p.functionalities.filter((x) => x.id !== f.id);
+    const asker: Asker = (async (call) => {
+      if (call.agent === "reader") return fakeModel()(call);
+      if (call.agent === "cartographer") return { functionalities: [{ id: null, name: "Again", description: "d", actor: "Shopper", refs: refsIn(call.input.split("Entry points:")[1], "e") }] };
+      return { epics: [{ id: cart.id, name: "Cart", description: "d", refs: refsIn(call.input.split("Functionalities:")[1], "f") }] };
+    }) as Asker;
+    const run = await analyze(inv, p, new Map(), { ask: asker });
+    expect(run.reopened).toContain("Cart");
+    expect(run.epics.find((e) => e.id === cart.id)!.status).toBe("draft");
+  });
+
+  it("survives entry points that name an area a person deleted", async () => {
+    const p = await analysed();
+    const epic = p.epics.find((e) => e.name === "Cart")!;
+    applyEdit(p, inv, { op: "delete-epic", id: epic.id });
+    p.areas = p.areas.filter((a) => a.id !== epic.areaId);
+    const run = await analyze(inv, p, new Map(), { ask: fakeModel() });
+    expect(run.epics.some((e) => e.areaId === epic.areaId)).toBe(true);
+    expect(run.areas.some((a) => a.id === epic.areaId)).toBe(true);
+  });
+
   it("connects functionalities that share code and orders epics", async () => {
     const p = await analysed();
     const c = connections(p, inv);
@@ -139,6 +167,22 @@ describe("review", () => {
     expect(p.functionalities).toHaveLength(5);
     expect(breakdown(p, inv).complete).toBe(true);
     expect(() => applyEdit(p, inv, { op: "new-functionality", name: "x", entryIds: ["java:made.Up#x"] })).toThrow(ReviewError);
+  });
+
+  it("rejects a bad name before changing anything", async () => {
+    const p = await analysed();
+    const before = JSON.stringify(p.functionalities);
+    const [a] = p.functionalities;
+    const other = p.functionalities.find((f) => f !== a)!;
+    expect(() => applyEdit(p, inv, { op: "new-functionality", name: "  ", entryIds: [a.entryIds[0]] })).toThrow(/name is required/);
+    expect(() => applyEdit(p, inv, { op: "new-epic", areaId: p.areas[0].id, name: "", functionalityIds: [other.id] })).toThrow(/name is required/);
+    expect(JSON.stringify(p.functionalities)).toBe(before);
+    expect(p.epics.some((e) => e.functionalityIds.includes(other.id))).toBe(true);
+    const two = p.functionalities.find((f) => f.entryIds.length > 1);
+    if (two) {
+      expect(() => applyEdit(p, inv, { op: "split-functionality", id: two.id, name: "", entryIds: [two.entryIds[0]] })).toThrow(/name is required/);
+      expect(JSON.stringify(p.functionalities)).toBe(before);
+    }
   });
 
   it("manages areas: an area with epics can't be deleted", async () => {
@@ -280,5 +324,14 @@ describe("HTTP API", () => {
   it("refuses scans of local folders from remote callers", async () => {
     const res = await fetch(`${base}/api/v2/scan`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": "203.0.113.5" }, body: JSON.stringify({ repo: repoDir }) });
     expect(res.status).toBe(404); // bare routes are local-only unless the server is public
+  });
+});
+
+describe("storage keys", () => {
+  it("never reads outside the v2 folder", async () => {
+    const { loadProject, loadInventory } = await import("../src/v2/project");
+    expect(loadProject("../../etc/passwd")).toBeUndefined();
+    expect(loadInventory("..%2Fx")).toBeUndefined();
+    expect(loadProject("a/b")).toBeUndefined();
   });
 });

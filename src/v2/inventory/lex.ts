@@ -84,9 +84,11 @@ export function maskJava(source: string): Masked {
           j += 2;
         } else value += source[j++];
       }
-      const stop = Math.min(j + 1, n);
+      // An unterminated string stops at the line break, which stays in the code: dropping it would shift every later line number.
+      const closed = source[j] === c;
+      const stop = closed ? j + 1 : j;
       if (c === '"') literals.push({ start: i, end: stop, value });
-      out.push(c + blank(source.slice(i + 1, stop - 1)) + (source[j] === c ? c : ""));
+      out.push(c + blank(source.slice(i + 1, j)) + (closed ? c : ""));
       i = stop;
     } else {
       out.push(c);

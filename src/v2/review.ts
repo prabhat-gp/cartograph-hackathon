@@ -106,8 +106,9 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
       const f = fn(raw.id);
       const ids = entries(raw.entryIds).filter((id) => f.entryIds.includes(id));
       if (!ids.length || ids.length === f.entryIds.length) throw new ReviewError("pick some, but not all, of its entry points to split off");
+      const name = text(raw.name, "name", 160);
       f.entryIds = f.entryIds.filter((id) => !ids.includes(id));
-      const nf: Functionality = { id: newId("f"), name: text(raw.name, "name", 160), description: "", actor: f.actor, entryIds: ids, by: "human" };
+      const nf: Functionality = { id: newId("f"), name, description: "", actor: f.actor, entryIds: ids, by: "human" };
       p.functionalities.splice(p.functionalities.indexOf(f) + 1, 0, nf);
       const home = epicOf(f.id);
       if (home) {
@@ -120,6 +121,7 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
     case "new-functionality": {
       const ids = entries(raw.entryIds);
       if (!ids.length) throw new ReviewError("pick the entry points it covers");
+      const name = text(raw.name, "name", 160);
       for (const f of p.functionalities) {
         const kept = f.entryIds.filter((id) => !ids.includes(id));
         if (kept.length !== f.entryIds.length) {
@@ -131,7 +133,7 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
       const emptied = new Set(p.functionalities.filter((f) => !f.entryIds.length).map((f) => f.id));
       p.functionalities = p.functionalities.filter((f) => !emptied.has(f.id));
       detach([...emptied], "a functionality was emptied");
-      const nf: Functionality = { id: newId("f"), name: text(raw.name, "name", 160), description: "", actor: p.entries[ids[0]]?.actor ?? "User", entryIds: ids, by: "human" };
+      const nf: Functionality = { id: newId("f"), name, description: "", actor: p.entries[ids[0]]?.actor ?? "User", entryIds: ids, by: "human" };
       p.functionalities.push(nf);
       detail = nf.name;
       break;
@@ -139,8 +141,9 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
     case "new-epic": {
       const a = area(raw.areaId);
       const fids = raw.functionalityIds ? list(raw.functionalityIds, "functionalityIds").map((id) => fn(id).id) : [];
+      const name = text(raw.name, "name", 160);
       detach(fids, "functionalities moved to a new epic");
-      const e: Epic = { id: newId("ep"), areaId: a.id, name: text(raw.name, "name", 160), description: optText(raw.description, 2000) ?? "", functionalityIds: fids, status: "draft", by: "human", stories: [] };
+      const e: Epic = { id: newId("ep"), areaId: a.id, name, description: optText(raw.description, 2000) ?? "", functionalityIds: fids, status: "draft", by: "human", stories: [] };
       p.epics.push(e);
       detail = `${e.name} in ${a.name}`;
       break;
@@ -154,7 +157,7 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
       break;
     }
     case "move-functionalities": {
-      const fids = list(raw.ids, "ids").map((id) => fn(id).id);
+      const fids = [...new Set(list(raw.ids, "ids").map((id) => fn(id).id))];
       const to = raw.toEpicId ? epic(raw.toEpicId) : undefined;
       detach(fids, to ? `functionalities moved to ${to.name}` : "functionalities taken out");
       if (to) {
@@ -235,14 +238,15 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
     case "edit-story": {
       const e = epic(raw.epicId);
       const s = need(e.stories.find((x) => x.id === raw.storyId), `no story ${raw.storyId}`);
-      if (raw.title !== undefined) s.title = text(raw.title, "title", 200);
+      // Check every field first: a bad one must not leave the story half edited.
+      const title = raw.title !== undefined ? text(raw.title, "title", 200) : undefined;
+      const acceptance = raw.acceptance !== undefined ? list(raw.acceptance, "acceptance").map((x) => x.trim()).filter(Boolean).slice(0, 20) : undefined;
+      if (raw.size !== undefined && !["S", "M", "L"].includes(raw.size)) throw new ReviewError("size must be S, M or L");
+      if (title !== undefined) s.title = title;
       if (raw.userStory !== undefined) s.userStory = optText(raw.userStory) ?? "";
       if (raw.technical !== undefined) s.technical = optText(raw.technical, 12000) ?? "";
-      if (raw.acceptance !== undefined) s.acceptance = list(raw.acceptance, "acceptance").map((x) => x.trim()).filter(Boolean).slice(0, 20);
-      if (raw.size !== undefined) {
-        if (!["S", "M", "L"].includes(raw.size)) throw new ReviewError("size must be S, M or L");
-        s.size = raw.size;
-      }
+      if (acceptance !== undefined) s.acceptance = acceptance;
+      if (raw.size !== undefined) s.size = raw.size;
       s.by = "human";
       detail = s.title;
       break;

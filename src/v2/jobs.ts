@@ -149,6 +149,8 @@ export function startAnalyze(project: Project, opts: { full?: boolean } = {}): V
     project.functionalities = result.functionalities;
     project.epics = result.epics;
     project.analysis = { sha: inv.sha, at: new Date().toISOString(), agents: result.stats };
+    for (const name of result.reopened) log(project, "epic reopened", `${name}: new functionalities were added to it`);
+    if (result.reopened.length) say(`${result.reopened.length} approved epic${result.reopened.length === 1 ? "" : "s"} gained something and went back to draft: ${result.reopened.join(", ")}`);
     const b = breakdown(project, inv);
     log(project, full ? "analyzed" : "analyzed new entry points", `${result.analysed} entry points described; ${b.functionalities} functionalities in ${project.epics.length} epics`);
     await saveProject(project);

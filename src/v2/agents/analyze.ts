@@ -23,6 +23,8 @@ export interface AnalyzeResult {
   stats: AgentRunStat[];
   /** Entry points this run described. */
   analysed: number;
+  /** Approved epics that gained functionalities and went back to draft. */
+  reopened: string[];
 }
 
 const GENERIC_SEGMENTS = new Set(["api", "app", "v1", "v2", "v3", "rest", "occ", "public", "private", "internal", "view", "my-account", "{basesiteid}", "*"]);
@@ -66,6 +68,23 @@ export async function analyze(inv: Inventory, project: Project, excerpts: Map<st
   const functionalities: Functionality[] = full ? [] : structuredClone(project.functionalities);
   const epics: Epic[] = full ? [] : structuredClone(project.epics);
   let summary = project.summary;
+  // An approved epic that gains something is no longer what was approved: back to draft, stories flagged.
+  const reopened = new Set<string>();
+  const reopen = (epic: Epic | undefined) => {
+    if (!epic) return;
+    if (epic.storiesFor) epic.storiesFor.outdated = true;
+    if (epic.status === "approved") {
+      epic.status = "draft";
+      epic.approvedAt = undefined;
+      reopened.add(epic.name);
+    }
+  };
+  /** An area a person deleted can still be named by old entry points; bring it back rather than fail. */
+  const areaById = (id: string): Area => {
+    let area = areas.find((a) => a.id === id);
+    if (!area) areas.push((area = { id, name: humanize(id), description: "" }));
+    return area;
+  };
 
   // ------------------------------------------------------------ Scout
   let actors: string[] = ["User", "System"];
@@ -164,7 +183,7 @@ export async function analyze(inv: Inventory, project: Project, excerpts: Map<st
   const byArea = new Map<string, string[]>();
   for (const id of targets) byArea.set(entries[id].area, [...(byArea.get(entries[id].area) ?? []), id]);
   await pool([...byArea], 3, async ([areaId, ids]) => {
-    const area = areas.find((a) => a.id === areaId)!;
+    const area = areaById(areaId);
     const existing = functionalities.filter((f) => areaOf(f) === areaId);
     for (const part of chunk(ids, 80)) {
       const refs = new Map(part.map((id, i) => [`e${i + 1}`, id]));
@@ -185,7 +204,10 @@ export async function analyze(inv: Inventory, project: Project, excerpts: Map<st
           if (!got.length) continue;
           got.forEach((id) => placed.add(id));
           const into = f.id ? existing.find((x) => x.id === f.id) : undefined;
-          if (into) into.entryIds.push(...got);
+          if (into) {
+            into.entryIds.push(...got);
+            reopen(epics.find((e) => e.functionalityIds.includes(into.id)));
+          }
           else functionalities.push({ id: newId("f"), name: f.name.trim(), description: f.description.trim(), actor: f.actor.trim() || entries[got[0]].actor, entryIds: got, by: "agent" });
         }
         progress(`Cartographer · ${area.name}: ${placed.size} entry points in functionalities`);
@@ -220,7 +242,7 @@ export async function analyze(inv: Inventory, project: Project, excerpts: Map<st
     const byAreaF = new Map<string, Functionality[]>();
     for (const f of waiting) byAreaF.set(areaOf(f), [...(byAreaF.get(areaOf(f)) ?? []), f]);
     await pool([...byAreaF], 3, async ([areaId, list]) => {
-      const area = areas.find((a) => a.id === areaId)!;
+      const area = areaById(areaId);
       const existing = epics.filter((e) => e.areaId === areaId);
       for (const part of chunk(list, 120)) {
         const refs = new Map(part.map((f, i) => [`f${i + 1}`, f]));
@@ -241,7 +263,10 @@ export async function analyze(inv: Inventory, project: Project, excerpts: Map<st
             if (!got.length) continue;
             got.forEach((id) => placed.add(id));
             const into = e.id ? existing.find((x) => x.id === e.id) : undefined;
-            if (into) into.functionalityIds.push(...got);
+            if (into) {
+              into.functionalityIds.push(...got);
+              reopen(into);
+            }
             else epics.push({ id: newId("ep"), areaId, name: e.name.trim(), description: e.description.trim(), functionalityIds: got, status: "draft", by: "agent", stories: [] });
           }
           progress(`Epic Planner · ${area.name}: ${epics.filter((e) => e.areaId === areaId).length} epics`);
@@ -262,5 +287,5 @@ export async function analyze(inv: Inventory, project: Project, excerpts: Map<st
 
   // A fresh breakdown keeps only the areas something landed in; a person's empty areas survive an update.
   if (full) areas = areas.filter((a) => epics.some((e) => e.areaId === a.id));
-  return { summary, entries, areas, functionalities, epics, stats, analysed: targets.length };
+  return { summary, entries, areas, functionalities, epics, stats, analysed: targets.length, reopened: [...reopened] };
 }
