@@ -11,7 +11,6 @@
 //   /webhooks/github  GitHub push webhooks (public, but HMAC-signed)
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +34,6 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 
 export function createApp(opts: { port: number }): Express {
   /** A scratch clone the standalone UI may commit to ("simulate a push"). Off unless set. */
-  const demoRepo = process.env.CARTOGRAPH_DEMO_REPO ? path.resolve(ROOT, process.env.CARTOGRAPH_DEMO_REPO) : undefined;
 
   const app = express();
   app.disable("x-powered-by");
@@ -95,18 +93,6 @@ export function createApp(opts: { port: number }): Express {
 
   // V2: inventory, feature tree, completeness gate and backlog (see src/v2/api.ts).
   api.use("/api/v2", v2Router());
-
-  // Demo: simulate a push to the scratch demo repo (standalone UI buttons).
-  api.post("/api/demo/:action", (req: Request, res: Response) => {
-    const script = { drift: "drift-live-stock.sh", fix: "fix-live-stock.sh" }[String(req.params.action)];
-    if (!demoRepo || !script) {
-      res.status(404).json({ ok: false, output: "Demo pushes are disabled (set CARTOGRAPH_DEMO_REPO)." });
-      return;
-    }
-    execFile(path.join(ROOT, "demo", script), [demoRepo], { env: { ...process.env, CARTOGRAPH_URL: `http://localhost:${opts.port}` } }, (err, stdout, stderr) => {
-      res.json({ ok: !err, output: `${stdout}${stderr}`.trim() || (err ? err.message : "") });
-    });
-  });
 
   // The explain agents without the UI: JSON in, JSON out. In sample mode the
   // examples replay with no keys; otherwise the run is live.
@@ -174,7 +160,7 @@ export function createApp(opts: { port: number }): Express {
         runtime = "unconfigured";
       }
     }
-    res.json({ ok: true, runtime, model: runtimeLabel(), subscriptions: subscriptionCount(), demo: !!demoRepo });
+    res.json({ ok: true, runtime, model: runtimeLabel(), subscriptions: subscriptionCount() });
   });
   // The landing page, when it has been built; otherwise straight to the desk.
   const site = path.join(ROOT, "site", "out");

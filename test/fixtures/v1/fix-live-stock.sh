@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
 # The fix: live stock comes from the API (which already returns `available`).
 set -euo pipefail
-# The demo repo: the argument, else $CARTOGRAPH_DEMO_REPO, else ~/chai-commerce, else beside this repo.
-REPO="${1:-${CARTOGRAPH_DEMO_REPO:-}}"
-if [ -z "$REPO" ]; then
-  REPO="$HOME/chai-commerce"
-  [ -d "$REPO" ] || REPO="$(cd "$(dirname "$0")/../.." && pwd)/chai-commerce"
-fi
+REPO="$1"  # a git copy of test/fixtures/v1/chai-commerce
 cd "$REPO"
 if [ ! -f web/lib/db.ts ]; then echo "Nothing to fix: the bad commit isn't there."; exit 1; fi
 git rm -q web/lib/db.ts web/app/cart/stock.ts
@@ -30,5 +25,3 @@ PY
 git add -A
 git commit -q -m "fix(cart): read live stock from the API"
 echo "Committed $(git rev-parse --short HEAD): fix(cart): read live stock from the API"
-if git remote get-url origin 2>/dev/null | grep -q "github.com"; then git push -q origin HEAD && echo "Pushed."; else
-  curl -s -X POST "${CARTOGRAPH_URL:-http://localhost:8787}/hooks/local" -H 'content-type: application/json' -d "{\"repo\":\"$REPO\"}" && echo; fi

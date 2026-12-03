@@ -1,0 +1,15 @@
+{
+  "name": "@chai/api",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "tsx watch src/server.ts", "start": "node dist/server.js" },
+  "dependencies": {
+    "bullmq": "^5.34.0",
+    "express": "^5.1.0",
+    "ioredis": "^5.4.2",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.13.1",
+    "razorpay": "^2.9.5",
+    "zod": "^3.24.1"
+  }
+}

@@ -6,9 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
-
-const DEMO = path.resolve(__dirname, "../demo");
-const SOURCE = path.resolve(__dirname, "../../chai-commerce");
+import { V1_FIXTURES, makeChaiCommerce } from "./fixtures/v1/repo";
 
 const tmp = mkdtempSync(path.join(tmpdir(), "cartograph-test-"));
 const repoDir = path.join(tmp, "chai-commerce");
@@ -26,17 +24,13 @@ async function waitFor(job: { status: string }) {
 }
 
 function runDemo(script: string) {
-  try {
-    // No remote and no server: the script commits, then its local-hook curl fails.
-    execFileSync(path.join(DEMO, script), [repoDir], { env: { ...process.env, CARTOGRAPH_URL: "http://127.0.0.1:9" }, stdio: "pipe" });
-  } catch {
-    /* expected */
-  }
+  const who = { GIT_AUTHOR_NAME: "Chai Dev", GIT_AUTHOR_EMAIL: "dev@chai.test", GIT_COMMITTER_NAME: "Chai Dev", GIT_COMMITTER_EMAIL: "dev@chai.test" };
+  execFileSync(path.join(V1_FIXTURES, script), [repoDir], { env: { ...process.env, ...who }, stdio: "pipe" });
 }
 
 describe("cartograph pipeline (fixture brain)", () => {
   beforeAll(() => {
-    execFileSync("git", ["clone", "-q", SOURCE, repoDir]);
+    makeChaiCommerce(repoDir);
   });
 
   it("maps the repo and drops edges it cannot cite", async () => {

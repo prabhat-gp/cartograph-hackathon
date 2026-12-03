@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: chai
+      POSTGRES_PASSWORD: chai
+      POSTGRES_DB: chai
+    ports: ["5432:5432"]
+    volumes: ["./db/schema.sql:/docker-entrypoint-initdb.d/schema.sql"]
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]
+  api:
+    build: ./api
+    env_file: .env
+    ports: ["4000:4000"]
+    depends_on: [postgres, redis]
+  worker:
+    build: ./worker
+    env_file: .env
+    depends_on: [postgres, redis]
+  web:
+    build: ./web
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000
+    ports: ["3000:3000"]
+    depends_on: [api]
