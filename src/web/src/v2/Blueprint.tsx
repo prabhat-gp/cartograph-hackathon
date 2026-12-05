@@ -18,7 +18,7 @@ import {
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import dagre from "@dagrejs/dagre";
-import { Crosshair, X } from "lucide-react";
+import { X } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import { Button, Spinner, cn } from "../ui";
 import { api } from "./api";
@@ -219,12 +219,6 @@ export function BlueprintView({ ctx, focus, setFocus }: { ctx: ProjectContext; f
           <ReactFlowProvider>
             <Canvas bp={bp} focusKey={q} onOpen={ctx.openElement} onEntry={(id) => setFocus({ entry: id })} />
           </ReactFlowProvider>
-        )}
-        {bp && bp.nodes.length > 0 && (
-          <div className="pointer-events-none absolute bottom-3 left-3 max-w-[340px] rounded-[4px] border border-line bg-surface/95 px-3 py-2 text-[11.5px] leading-relaxed text-muted shadow-card">
-            <div className="flex items-center gap-1.5 font-medium text-text"><Crosshair size={12} className="text-accent" /> {scopeLabel ? `Showing: ${scopeLabel}` : "Read straight from the code, no AI"}</div>
-            Hover a box to trace its links, click it for the code. Click an endpoint inside a box to draw just that flow.
-          </div>
         )}
       </div>
     </div>

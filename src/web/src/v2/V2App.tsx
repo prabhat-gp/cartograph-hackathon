@@ -91,12 +91,7 @@ export function V2App({ bridge }: { bridge: Bridge }) {
 
 // ---------------------------------------------------------------- home
 
-const STEPS = [
-  ["Map", "Parsers read every controller, service, DAO, JSP, CMS item, cronjob, route and component and draw what calls what, with file and line. No AI, so nothing is guessed and nothing is skipped."],
-  ["Functionalities", "Agents list everything the application does, in business terms, and show which functionalities share code. You rename, merge, split, or leave things out of the migration."],
-  ["Epics", "Agents group the functionalities into epics under areas, with their dependencies and a build order. You move things around and approve each epic."],
-  ["Stories", "An approved epic gets its stories, citing the real code, ready to export to Jira and pull into a sprint."],
-];
+const STEPS = ["Map", "Functionalities", "Epics", "Stories"];
 
 function Home({ onOpen }: { onOpen: (key: string) => void }) {
   const [projects, setProjects] = useState<ProjectSummary[] | null>(null);
@@ -124,17 +119,14 @@ function Home({ onOpen }: { onOpen: (key: string) => void }) {
   return (
     <main className="mx-auto w-full max-w-[920px] flex-1 px-6 py-10">
       <Eyebrow>Cartograph V2 · migration breakdown</Eyebrow>
-      <h1 className="m-0 max-w-[680px] font-serif text-[40px] leading-[1.05] font-normal text-text">Break a large application into its functionalities, group them into epics, and migrate it one epic at a time.</h1>
-      <ol className="mt-7 grid list-none gap-3 p-0 sm:grid-cols-2 lg:grid-cols-4">
-        {STEPS.map(([title, text], i) => (
-          <li key={title} className="rounded-[6px] border border-line bg-surface p-3.5">
-            <div className="font-mono text-[10.5px] tracking-[0.14em] text-accent uppercase">{i + 1} · {title}</div>
-            <p className="mt-1.5 mb-0 text-[12.5px] leading-relaxed text-muted">{text}</p>
-          </li>
+      <h1 className="m-0 font-serif text-[28px] leading-tight font-normal text-text">Break an application into epics you can migrate.</h1>
+      <ol className="mt-2 flex list-none flex-wrap items-center gap-x-2 p-0 font-mono text-[11.5px] text-muted">
+        {STEPS.map((title, i) => (
+          <li key={title}>{i > 0 && <span className="mr-2 text-faint">→</span>}<span className="text-accent">{i + 1}</span> {title}</li>
         ))}
       </ol>
 
-      <Card className="mt-8 p-4">
+      <Card className="mt-6 p-4">
         <form onSubmit={(e) => { e.preventDefault(); if (value.trim() && !jobId) void scan(); }} className="flex gap-2 max-sm:flex-col">
           <label className="sr-only" htmlFor="v2-repo">GitHub repository</label>
           <input id="v2-repo" value={value} onChange={(e) => setValue(e.target.value)} placeholder="github.com/owner/repo" autoComplete="off" spellCheck={false}

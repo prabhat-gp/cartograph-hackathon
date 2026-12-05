@@ -35,6 +35,8 @@ export interface Functionality {
   entryIds: string[];
   /** Not being migrated (dead or retired functionality): needs no epic. */
   outOfScope?: boolean;
+  /** The epic it left when it was marked not migrated, so migrating it again puts it back. */
+  formerEpicId?: string;
   by: Author;
 }
 

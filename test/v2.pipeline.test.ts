@@ -158,6 +158,22 @@ describe("review", () => {
     expect(p.history.map((h) => h.action)).toContain("epic reopened");
   });
 
+  it("migrating a functionality again puts it back in the epic it left", async () => {
+    const p = await analysed();
+    const cart = p.epics.find((e) => e.name === "Cart")!;
+    const f = cart.functionalityIds[0];
+    applyEdit(p, inv, { op: "set-out-of-scope", id: f, outOfScope: true });
+    expect(cart.functionalityIds).not.toContain(f);
+    applyEdit(p, inv, { op: "set-out-of-scope", id: f, outOfScope: false });
+    expect(cart.functionalityIds).toContain(f);
+    expect(p.functionalities.find((x) => x.id === f)!.formerEpicId).toBeUndefined();
+    // If its epic was deleted meanwhile, it waits for a new one instead.
+    applyEdit(p, inv, { op: "set-out-of-scope", id: f, outOfScope: true });
+    applyEdit(p, inv, { op: "delete-epic", id: cart.id });
+    applyEdit(p, inv, { op: "set-out-of-scope", id: f, outOfScope: false });
+    expect(p.epics.some((e) => e.functionalityIds.includes(f))).toBe(false);
+  });
+
   it("merges and splits functionalities, and rejects unknown entry points", async () => {
     const p = await analysed();
     const [a, b] = p.functionalities;

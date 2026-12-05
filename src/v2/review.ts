@@ -83,9 +83,21 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
     }
     case "set-out-of-scope": {
       const f = fn(raw.id);
-      f.outOfScope = !!raw.outOfScope;
-      if (f.outOfScope) detach([f.id], `${f.name} is no longer migrated`);
-      detail = `${f.name} ${f.outOfScope ? "not migrated" : "migrated again"}`;
+      const out = !!raw.outOfScope;
+      if (out && !f.outOfScope) {
+        const home = epicOf(f.id);
+        if (home) f.formerEpicId = home.id;
+        detach([f.id], `${f.name} is no longer migrated`);
+      }
+      const back = !out && f.outOfScope ? p.epics.find((e) => e.id === f.formerEpicId) : undefined;
+      if (!out) delete f.formerEpicId;
+      f.outOfScope = out;
+      // Undoing "don't migrate" puts it back in the epic it came from, if that epic still exists.
+      if (back && !epicOf(f.id)) {
+        back.functionalityIds.push(f.id);
+        epicChanged(p, back, `${f.name} is migrated again`);
+      }
+      detail = `${f.name} ${out ? "not migrated" : `migrated again${back ? ` (back in ${back.name})` : ""}`}`;
       break;
     }
     case "merge-functionalities": {
@@ -160,6 +172,7 @@ export function applyEdit(p: Project, inv: Inventory, raw: EditOp): string {
       const fids = [...new Set(list(raw.ids, "ids").map((id) => fn(id).id))];
       const to = raw.toEpicId ? epic(raw.toEpicId) : undefined;
       detach(fids, to ? `functionalities moved to ${to.name}` : "functionalities taken out");
+      for (const id of fids) delete fn(id).formerEpicId;
       if (to) {
         to.functionalityIds.push(...fids);
         epicChanged(p, to, "functionalities added");
