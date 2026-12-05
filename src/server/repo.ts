@@ -63,17 +63,6 @@ export function isSourcePath(p: string): boolean {
   return SOURCE_EXT.has(path.posix.extname(base));
 }
 
-/**
- * Auth for private GitHub repos: a read-only GITHUB_TOKEN sent as a per-command
- * header (never written to .git/config or anywhere on disk).
- */
-function githubAuth(location: string): string[] {
-  const token = process.env.GITHUB_TOKEN?.trim();
-  if (!token || !location.startsWith("https://github.com/")) return [];
-  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
-  return ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`];
-}
-
 async function git(cwd: string, args: string[], opts: { input?: string } = {}): Promise<string> {
   // core.quotepath=false keeps non-ASCII file names readable in ls-tree and diff output.
   const { stdout } = await exec("git", ["-c", "core.quotepath=false", ...args], {
@@ -137,15 +126,17 @@ export async function syncRepo(
 
   if (!existsSync(path.join(dir, ".git"))) {
     await mkdir(path.dirname(dir), { recursive: true });
-    await exec("git", [...githubAuth(repo.location), "clone", "--quiet", "--no-tags", "--filter=blob:none", repo.location, dir], {
+    // The GitHub token goes in through the environment (githubEnv), never argv: argv shows up in
+    // process lists and in error messages, and a second header makes GitHub answer 400.
+    await exec("git", ["clone", "--quiet", "--no-tags", "--filter=blob:none", repo.location, dir], {
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() },
     }).catch(() => {
       const hint = process.env.GITHUB_TOKEN ? "Does the GitHub token have access to it?" : "Is it public? For a private repo, set GITHUB_TOKEN.";
       throw new Error(`Could not clone ${repo.name}. ${hint}`);
     });
   } else {
-    await git(dir, [...githubAuth(repo.location), "fetch", "--quiet", "--no-tags", "origin"]);
+    await git(dir, ["fetch", "--quiet", "--no-tags", "origin"]);
   }
 
   let branch = opts.branch;
