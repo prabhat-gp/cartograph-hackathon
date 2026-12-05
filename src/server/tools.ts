@@ -2,7 +2,7 @@
 // that powers the standalone UI and tests.
 import { readFileSync } from "node:fs";
 import { type CartographFlow, type CartographGraph, type DriftReport, shortSha } from "../shared/graph";
-import { rangesForFiles, zetarisQuery } from "../agent/evidence";
+import { historyQuery, rangesForFiles } from "../agent/evidence";
 import { runWhy } from "../agent/run";
 import { memoryFor } from "../memory/findings";
 import { FEEDBACK_DELTAS, type FeedbackKind } from "../memory/hmem";
@@ -23,7 +23,7 @@ import { activeJob, activeJobs, getJob, startMapJob, startReviewJob } from "./jo
 import { resolveRepo } from "./repo";
 import { assertPublicRepo, localRepoAllowed } from "./security";
 import { sponsorStatus } from "./status";
-import { findRepo, listDrift, listRepos, loadGraph, readDoc, saveGraph, writeDoc } from "./store";
+import { findRepo, getRepo, listDrift, listRepos, loadGraph, readDoc, saveGraph, writeDoc } from "./store";
 
 export interface ToolOutput {
   /** Text the model reads. */
@@ -90,10 +90,23 @@ export async function cartographHome(args: { repo?: string }): Promise<ToolOutpu
   };
 }
 
+/**
+ * The mapped repo a map_repo request means. A full GitHub reference or a path is matched exactly:
+ * the fuzzy name match would take "someone/chai-commerce" for a local folder called chai-commerce.
+ * Only a bare name ("chai-commerce") falls back to it.
+ */
+function mappedRepo(input: string) {
+  try {
+    return getRepo(resolveRepo(input).key);
+  } catch {
+    return findRepo(input);
+  }
+}
+
 export async function mapRepo(args: { repo: string; branch?: string; force?: boolean }): Promise<ToolOutput> {
   // Already mapped (e.g. "chai-commerce")? A remote caller gets the cached map of a
   // local repo, but can never make Cartograph re-read that folder.
-  const known = findRepo(args.repo);
+  const known = mappedRepo(args.repo);
   if (known?.latestSha && known.repo.source === "local" && !localRepoAllowed(known.repo.location)) {
     const graph = loadGraph(known.repo.key)!;
     return {
@@ -368,7 +381,7 @@ const RANK: Record<Coverage, number> = { explained: 3, reviewed: 2, unreviewed: 
  */
 async function bestCitation(edge: CartographGraph["edges"][number], history: string) {
   const fileId = (p: string) => `${history}:${p}`;
-  const ranges = await rangesForFiles(zetarisQuery, [...new Set(edge.evidence.map((ev) => fileId(ev.path)))]).catch(() => []);
+  const ranges = await rangesForFiles(historyQuery, [...new Set(edge.evidence.map((ev) => fileId(ev.path)))]).catch(() => []);
   let best = { cite: edge.evidence[0], rank: -1 };
   for (const ev of edge.evidence) {
     const r = ranges.find((x) => x.file_id === fileId(ev.path) && x.line_start <= ev.line && ev.line <= x.line_end);
@@ -387,7 +400,7 @@ export async function whyCoverage(args: { repo?: string }) {
   const graph = mappedGraph(args.repo);
   const target = await ensureHistory(graph);
   const fileId = (p: string) => `${target.id}:${p}`;
-  const ranges = await rangesForFiles(zetarisQuery, [...new Set(graph.edges.flatMap((e) => e.evidence.map((ev) => fileId(ev.path))))]);
+  const ranges = await rangesForFiles(historyQuery, [...new Set(graph.edges.flatMap((e) => e.evidence.map((ev) => fileId(ev.path))))]);
   const edges: Record<string, { status: Coverage; pr: number | null; subject: string | null }> = {};
   for (const e of graph.edges) {
     let best: { status: Coverage; pr: number | null; subject: string | null } = { status: "unknown", pr: null, subject: null };

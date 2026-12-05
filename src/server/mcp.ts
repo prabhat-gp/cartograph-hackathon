@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import { McpServer, ProtocolError } from "@modelcontextprotocol/server";
 import * as z from "zod";
 import { EventsError, listEvents, subscribe, unsubscribe } from "./events";
+import { PUBLIC_MODE, callerIsRemote, callerVisitor, takeVisitorCall } from "./security";
 import { ToolError, type ToolOutput, appToolImpls, toolImpls } from "./tools";
 
 export const APP_URI = "ui://cartograph/app.html";
@@ -50,6 +51,13 @@ function toErrorResult(err: unknown) {
   const message = err instanceof ToolError ? err.message : `Cartograph error: ${(err as Error).message ?? String(err)}`;
   if (!(err instanceof ToolError)) console.error(err);
   return { content: [{ type: "text" as const, text: message }], isError: true };
+}
+
+/** The REST route limits what each visitor may spend per hour; so must the MCP route a public server also serves. */
+function assertWithinLimit(tool: string): void {
+  if (PUBLIC_MODE && callerIsRemote() && !takeVisitorCall(callerVisitor(), tool)) {
+    throw new ToolError("You've reached this demo's hourly limit for that action. Saved maps and answers still work; try again later.");
+  }
 }
 
 const repoArg = z.string().optional().describe('Repository, e.g. "owner/name" or a GitHub URL. Defaults to the most recently mapped repo.');
@@ -101,6 +109,7 @@ export function createCartographServer(): McpServer {
       { ...config, inputSchema: config.inputSchema as z.ZodObject, icons: [{ src: ICON, mimeType: "image/svg+xml" }], annotations: { ...readOnly, ...config.annotations } },
       async (args) => {
         try {
+          assertWithinLimit(name);
           return toResult(await impl(args as z.infer<S>));
         } catch (err) {
           return toErrorResult(err);
@@ -181,6 +190,7 @@ export function createCartographServer(): McpServer {
     const impl = appToolImpls[name] as (args: z.infer<S>) => Promise<Record<string, unknown>>;
     server.registerTool(alias ?? name, { description, inputSchema: inputSchema as z.ZodObject, annotations: readOnly, _meta: appOnly }, async (args) => {
       try {
+        assertWithinLimit(name);
         const data = await impl(args as z.infer<S>);
         return { content: [{ type: "text" as const, text: "ok" }], structuredContent: data };
       } catch (err) {

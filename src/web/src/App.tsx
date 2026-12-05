@@ -77,8 +77,6 @@ export function App({ bridge }: { bridge: Bridge }) {
       return null;
     }
   });
-  const [demo, setDemo] = useState(false);
-  const [demoMsg, setDemoMsg] = useState<string | null>(null);
   // The repo picker (Home) opened over a loaded map.
   const [home, setHome] = useState(false);
   // Narrow layouts stack the panel under the map; it can be tucked away.
@@ -251,14 +249,6 @@ export function App({ bridge }: { bridge: Bridge }) {
     document.documentElement.dataset.theme = (bridge.mode === "standalone" && themePref) || host.theme;
     document.documentElement.dataset.display = host.displayMode;
   }, [host, themePref, bridge.mode]);
-
-  useEffect(() => {
-    if (bridge.mode !== "standalone") return;
-    fetch("health")
-      .then((r) => r.json())
-      .then((h) => setDemo(!!h.demo))
-      .catch(() => undefined);
-  }, [bridge.mode]);
 
   // In a browser the address follows the view: /app is home, /app?repo=… a map,
   // so a refresh keeps your place and Back returns home.
@@ -606,12 +596,6 @@ export function App({ bridge }: { bridge: Bridge }) {
     }
     handleResult(r);
   };
-  const runDemo = async (action: "drift" | "fix") => {
-    setDemoMsg(action === "drift" ? "Committing “feat(cart): show live stock on cart page”…" : "Committing the fix…");
-    const r = await fetch(`api/demo/${action}`, { method: "POST" }).then((x) => x.json()).catch(() => ({ ok: false, output: "Server unreachable" }));
-    setDemoMsg(r.ok ? `${r.output.split("\n")[0]} · Cartograph is reviewing it…` : r.output);
-    setTimeout(() => setDemoMsg(null), 8000);
-  };
   const toggleCoverage = async () => {
     if (!graph) return;
     const next = !coverageOn;
@@ -760,7 +744,6 @@ export function App({ bridge }: { bridge: Bridge }) {
         onCheck={checkNow}
         reviewing={!!reviewing || (job?.kind === "review" && job.status === "running")}
         graph={graph}
-        demo={demo ? { run: runDemo, message: demoMsg } : undefined}
       />
     );
   } else if (selectedEdge && graph.edges.some((e) => e.id === selectedEdge)) {

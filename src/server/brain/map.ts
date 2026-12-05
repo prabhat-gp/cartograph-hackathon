@@ -7,7 +7,7 @@ import { CartographerSchema, ReaderSchema, ScoutSchema, type ReaderGroup, type R
 import type { BrainOptions, DraftGraph } from "./types";
 import {
   budgetGroups, cleanFlows, concurrentMap, fallbackGroups, mergeComponents,
-  mergeReaderEdges, numberReaderEdges, remapEdges, renderFiles, scoutInput, toNode,
+  checkReaderEdges, mergeReaderEdges, numberReaderEdges, remapEdges, renderFiles, scoutInput, toNode,
 } from "./util";
 
 export async function mapRepository(snapshot: RepoSnapshot, opts: BrainOptions = {}): Promise<DraftGraph> {
@@ -33,9 +33,25 @@ export async function mapRepository(snapshot: RepoSnapshot, opts: BrainOptions =
   const files = new Map(snapshot.files.map((file) => [file.path, file]));
   const read = async (group: ReaderGroup, label: string, split: boolean): Promise<ReaderOutput> => {
     // Each reader sees the same original catalog; discoveries are merged after all finish.
-    const input = `${JSON.stringify({ repo: snapshot.repo.name, catalog: scout.components, focus: group.focus })}\n\n${renderFiles(group.files.map((path) => files.get(path)!))}`;
+    const groupFiles = group.files.map((path) => files.get(path)!);
+    const input = `${JSON.stringify({ repo: snapshot.repo.name, catalog: scout.components, focus: group.focus })}\n\n${renderFiles(groupFiles)}`;
+    const ask = async (text: string) =>
+      checkReaderEdges(await runAgent("reader", READER_PROMPT, ReaderSchema, text, opts, agentStats, `reader:${group.name}`), groupFiles);
     try {
-      return await runAgent("reader", READER_PROMPT, ReaderSchema, input, opts, agentStats, `reader:${group.name}`);
+      let checked = await ask(input);
+      // Most citations point at lines that aren't in this group's files: ask once more, naming them.
+      if (checked.total >= 2 && checked.kept * 2 < checked.total) {
+        progress?.({ agent: "reader", phase: "progress", message: `${label} · ${checked.total - checked.kept} of ${checked.total} citations are not in its files; asking again` });
+        const note = `${input}\n\nYour previous answer cited lines that are not in the files above, for example:\n${checked.rejected.slice(0, 5).join("\n")}\n` +
+          "Cite only lines that appear in the numbered files above, copying the snippet verbatim from that one line. Drop any dependency you cannot cite; return empty arrays if there is none.";
+        try {
+          const again = await ask(note);
+          if (again.kept >= checked.kept) checked = again;
+        } catch (error) {
+          opts.signal?.throwIfAborted();
+        }
+      }
+      return checked.output;
     } catch (error) {
       // Too much to report in one answer: read each half at once instead of retrying the whole.
       if (split && error instanceof OutputTooLongError && group.files.length > 1) {

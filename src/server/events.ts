@@ -151,7 +151,9 @@ export async function subscribe(params: SubscribeParams) {
   }
   const args = normalizeArgs(params.arguments ?? {});
   const identity = canonical({ name: params.name, arguments: args, url: delivery.url });
-  const all = subs();
+  // Subscriptions that expired long ago would otherwise fill the table for good.
+  const stale = Date.now() - MAX_TTL_MS;
+  const all = Object.fromEntries(Object.entries(subs()).filter(([, s]) => Date.parse(s.expiresAt) > stale));
   const existing = Object.values(all).find((s) => s.identity === identity);
   if (!existing && Object.keys(all).length >= MAX_SUBSCRIPTIONS) {
     throw new EventsError(-32013, "ResourceExhausted", { limit: "subscriptions" });
@@ -242,6 +244,8 @@ async function verifyCallback(url: string, secret: string, subscriptionId: strin
       method: "POST",
       headers: signedHeaders(secret, `verify_${challenge}`, body, subscriptionId),
       body,
+      // The callback was checked against private networks once; a redirect would skip that check.
+      redirect: "manual",
       signal: AbortSignal.timeout(8000),
     });
     const text = await res.text();
@@ -340,6 +344,7 @@ async function deliver(sub: Subscription, event: StoredEvent): Promise<void> {
         method: "POST",
         headers: signedHeaders(sub.secret, event.eventId, body, sub.id),
         body,
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
       if (res.ok) {
@@ -354,7 +359,7 @@ async function deliver(sub: Subscription, event: StoredEvent): Promise<void> {
         await unsubscribe({ id: sub.id });
         return;
       }
-      if (res.status === 413 || (res.status >= 400 && res.status < 500 && res.status !== 429)) break;
+      if (res.status === 413 || (res.status >= 300 && res.status < 500 && res.status !== 429)) break;
     } catch (err) {
       lastError = (err as Error).message;
     }
