@@ -26,7 +26,16 @@ const MAX_PARTS = 40;
 const TARGET = 40;
 const MIN_ENTRIES = 3;
 
+const cache = new WeakMap<Inventory, CodePart[]>();
+
+/** Computed once per inventory (inventories are never mutated). */
 export function codeParts(inv: Inventory): CodePart[] {
+  let parts = cache.get(inv);
+  if (!parts) cache.set(inv, (parts = computeParts(inv)));
+  return parts;
+}
+
+function computeParts(inv: Inventory): CodePart[] {
   const byId = new Map(inv.elements.map((e) => [e.id, e]));
   const entries = inv.entryPoints.map((id) => byId.get(id)).filter((e): e is InventoryElement => !!e);
   if (entries.length < 2) return [];
@@ -44,12 +53,13 @@ export function codeParts(inv: Inventory): CodePart[] {
   }
   // Everything else: the folder, after what every entry point's folder shares.
   const dirs = entries.map((e) => e.file.split("/").slice(0, -1));
+  const dirOf = new Map(entries.map((e, i) => [e.id, dirs[i]]));
   let commonDir = 0;
   while (commonDir < dirs[0].length && dirs.every((d) => d[commonDir] === dirs[0][commonDir])) commonDir++;
 
   const pathOf = (e: InventoryElement): string[] => {
     const pkg = pkgOf(e);
-    let segs = pkg ? pkg.split(".").slice(common).filter(meaningful) : dirs[entries.indexOf(e)].slice(commonDir).filter(meaningful);
+    let segs = pkg ? pkg.split(".").slice(common).filter(meaningful) : dirOf.get(e.id)!.slice(commonDir).filter(meaningful);
     if (!segs.length) {
       const http = (e.meta?.http as string[] | undefined)?.[0]?.split(" ")[1] ?? (e.meta?.path as string | undefined);
       segs = (http ?? "").split("/").map((s) => s.replace(/\.\w+$/, "")).filter(meaningful);
@@ -98,15 +108,18 @@ export function codeParts(inv: Inventory): CodePart[] {
   const named = parts.filter((p) => p.key.length && p.key[0] !== "*");
   let shared = 0;
   while (named.length > 1 && named.every((p) => p.key.length > shared + 1 && p.key[shared] === named[0].key[shared])) shared++;
+  const used = new Set<string>();
   return parts
     .map((p) => {
-      const key = p.key.length && p.key[0] !== "*" ? p.key.slice(shared) : p.key;
-      const named = key.filter((s) => s !== "*").map(humanize);
-      return {
-        id: p.key.join("/").replace(/\*/g, "other").replace(/[^\w/-]/g, "") || "other",
-        label: named.length ? named.join(" · ") + (key.at(-1) === "*" ? " · other" : "") : "Everything else",
-        entryIds: p.ids,
-      };
+      // Leave out the shared prefix, but keep at least one name: [store, *] stays "Store · other".
+      const names = p.key.filter((s) => s !== "*");
+      const label = names.length ? names.slice(Math.min(shared, names.length - 1)).map(humanize).join(" · ") + (p.key.at(-1) === "*" ? " · other" : "") : "Everything else";
+      // Ids keep every segment as written ("~" is the leftovers bucket), and never repeat.
+      const base = p.key.map((s) => (s === "*" ? "~" : encodeURIComponent(s))).join("/") || "~";
+      let id = base;
+      for (let n = 2; used.has(id); n++) id = `${base}~${n}`;
+      used.add(id);
+      return { id, label, entryIds: p.ids };
     })
     .sort((a, b) => (a.label === "Everything else" ? 1 : b.label === "Everything else" ? -1 : a.label.localeCompare(b.label)));
 }

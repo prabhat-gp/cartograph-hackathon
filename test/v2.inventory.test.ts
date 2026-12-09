@@ -362,3 +362,73 @@ describe("parts of the code, for mapping a large application one part at a time"
     expect(codeParts({ ...inv, entryPoints: inv.entryPoints.slice(0, 1) })).toEqual([]);
   });
 });
+
+describe("large-repo review fixes", () => {
+  const W = "web/src/main/webapp";
+  const jsp = (p: string, content = "<div></div>") => ({ path: `${W}/${p}`, content });
+  const inv = buildInventory("acme", "sha", [
+    {
+      path: "web/src/main/java/a/web/V.java",
+      content: `package a.web;
+@Controller
+public class V {
+  @RequestMapping("/a")
+  public String branch(boolean x) {
+    String v = "pages/one";
+    if (x) v = "pages/two";
+    return v;
+  }
+  @RequestMapping("/b")
+  public String dotted() {
+    String t = "deep." + store.template;
+    return t;
+  }
+}
+`,
+    },
+    { path: `${W}/WEB-INF/tiles.xml`, content: `<tiles-definitions><definition name="deep.**" template="/layout/l.jsp"><put-attribute name="body" value="/pages/deep/{1}.jsp"/></definition><definition name="x" template="/layout/l.jsp"><put-attribute name="body" value="/pages/x.jsp"/></definition></tiles-definitions>` },
+    jsp("WEB-INF/views/pages/one.jsp"),
+    jsp("WEB-INF/views/pages/two.jsp"),
+    jsp("pages/deep/a.jsp"),
+    jsp("pages/x.jsp"),
+    jsp("layout/l.jsp", `<jsp:include page="/layout/header.jsp"/>`),
+    jsp("layout/header.jsp"),
+    jsp("pages/other.jsp", `<jsp:include page="/layout/l.jsp"/>`),
+    jsp("pages/any.jsp", `<jsp:include page="/\${section}/\${view}.jsp"/><jsp:include page="\${ctx}/x.jsp"/>`),
+  ]);
+  const page = (p: string) => `jsp:${W}/${p}`;
+
+  it("a view assigned in a branch is one of the views, not the only one", () => {
+    expect(has(inv, "java:a.web.V#branch", page("WEB-INF/views/pages/one.jsp"), "renders")).toBe(true);
+    expect(has(inv, "java:a.web.V#branch", page("WEB-INF/views/pages/two.jsp"), "renders")).toBe(true);
+  });
+
+  it("a ** definition and a dotted run-time part still resolve", () => {
+    // "deep." + store.template → deep.{store.template} → the deep.** definition, its {1} only known at run time.
+    expect(has(inv, "java:a.web.V#dotted", page("pages/deep/a.jsp"), "renders")).toBe(true);
+  });
+
+  it("what a layout includes is reached even when the layout is also included by a page", () => {
+    const left = unreached(inv, allSlices(inv)).map((e) => e.id);
+    expect(left).not.toContain(page("layout/header.jsp"));
+  });
+
+  it("an include made only of expressions links nothing", () => {
+    expect(inv.links.filter((l) => l.from === page("pages/any.jsp"))).toEqual([]);
+  });
+});
+
+describe("parts of the code: ids and labels", () => {
+  const entry = (pkg: string, i: number) => ({ id: `java:${pkg}.C#m${i}`, kind: "endpoint" as const, name: `m${i}`, file: `x/${i}.java`, line: 1, parent: `java:${pkg}.C`, meta: { package: pkg } });
+  const many = (pkg: string, n: number) => Array.from({ length: n }, (_, i) => entry(pkg, i));
+  const elements = [...many("com.a.store.order", 30), ...many("com.a.store.cart", 30), ...many("com.a.store.other", 5), ...many("com.a.store.misc", 1), ...many("com.a.store.misc2", 1), ...many("com.a.admin.users", 5)];
+  const inv = { elements, links: [], entryPoints: elements.map((e) => e.id) } as unknown as Inventory;
+
+  it("never gives two parts the same id, and calls leftovers by their parent's name", async () => {
+    const { codeParts } = await import("../src/v2/codeParts");
+    const parts = codeParts(inv);
+    expect(new Set(parts.map((p) => p.id)).size).toBe(parts.length);
+    expect(parts.map((p) => p.label)).toEqual(["Admin", "Store · Cart", "Store · Order", "Store · other", "Store · Other"]);
+    expect(parts.find((p) => p.label === "Store · other")!.entryIds).toHaveLength(2);
+  });
+});

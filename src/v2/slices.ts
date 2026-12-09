@@ -86,9 +86,11 @@ export function unreached(inv: Inventory, slices: Map<string, Slice>): Inventory
   const includes = new Map<string, string[]>();
   for (const l of inv.links) if (l.kind === "includes") includes.set(l.from, [...(includes.get(l.from) ?? []), l.to]);
   const queue = inv.elements.filter((e) => e.meta?.layout).map((e) => e.id);
+  const walked = new Set<string>();
   while (queue.length) {
     const id = queue.pop()!;
-    if (reached.has(id)) continue;
+    if (walked.has(id)) continue;
+    walked.add(id);
     reached.add(id);
     queue.push(...(includes.get(id) ?? []));
   }

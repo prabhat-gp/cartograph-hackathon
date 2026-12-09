@@ -189,13 +189,13 @@ const PLAIN_TERM = /^\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_
  * return t.toString();` becomes `Constants.PRODUCT + "." + "*"`, where `*` is a part only known at run time.
  * `code` is the masked source (strings blanked), `source` the original; offsets are shared.
  */
-export function builtView(code: string, source: string, expr: string, bodyOpen: number, returnAt: number): string {
+export function builtView(code: string, source: string, expr: string, bodyOpen: number, returnAt: number): string[] {
   const m = expr.match(/^([a-z_$][\w$]*)\s*(?:\.\s*toString\s*\(\s*\))?$/);
-  if (!m) return expr;
+  if (!m) return [expr];
   const name = m[1];
   const before = code.slice(bodyOpen, returnAt);
   const decl = [...before.matchAll(new RegExp(`\\b(?:StringBuilder|StringBuffer|String|var)\\s+${name.replace(/\$/g, "\\$")}\\s*=(?!=)`, "g"))].at(-1);
-  if (!decl) return expr;
+  if (!decl) return [expr];
   const end = (from: number) => {
     let depth = 0;
     for (let i = from; i < returnAt; i++) {
@@ -233,18 +233,30 @@ export function builtView(code: string, source: string, expr: string, bodyOpen: 
   };
   const declAt = bodyOpen + decl.index! + decl[0].length;
   const declEnd = end(declAt);
-  if (declEnd < 0) return expr;
+  if (declEnd < 0) return [expr];
   let parts = value(declAt, declEnd);
+  /** Views assigned in a branch (if (x) v = "b";) are alternatives, not replacements. */
+  const alternatives: string[][] = [];
+  const nesting = (from: number, to: number) => {
+    let d = 0;
+    for (let i = from; i < to; i++) d += code[i] === "{" ? 1 : code[i] === "}" ? -1 : 0;
+    return d;
+  };
   const later = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}\\s*(\\.\\s*append\\s*\\(|\\+=|=(?!=))`, "g");
   for (const u of code.slice(declEnd, returnAt).matchAll(later)) {
     const at = declEnd + u.index!;
     const stop = end(at);
     if (stop < 0) break;
     if (u[1] === "+=") parts.push(term(source.slice(at + u[0].length, stop)));
-    else if (u[1].startsWith("=")) parts = value(at + u[0].length, stop);
+    else if (u[1].startsWith("=")) {
+      const lead = code.slice(Math.max(code.lastIndexOf(";", at - 1), code.lastIndexOf("{", at - 1), code.lastIndexOf("}", at - 1)) + 1, at);
+      if ((nesting(declEnd, at) > 0 || /\b(if|else|case|default)\b/.test(lead)) && parts.length) alternatives.push(parts);
+      parts = value(at + u[0].length, stop);
+    }
     else parts.push(...appends(at + name.length, stop));
   }
-  return parts.length ? parts.join(" + ") : expr;
+  const all = [...alternatives, parts].filter((p) => p.length).map((p) => p.join(" + "));
+  return all.length ? [...new Set(all)] : [expr];
 }
 
 export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
@@ -547,8 +559,7 @@ export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
           const at = open + r.index;
           const raw = source.slice(at + r[0].indexOf(r[1]), at + r[0].indexOf(r[1]) + r[1].length).trim();
           if (/^(null|true|false|\d)/.test(raw) || /^new\s/.test(raw)) continue;
-          const expr = builtView(code, source, raw, open, at);
-          pending.push({ type: "java-view", from: method.id, expr, file: file.path, line: m.lineAt(at) });
+          for (const expr of builtView(code, source, raw, open, at)) pending.push({ type: "java-view", from: method.id, expr, file: file.path, line: m.lineAt(at) });
         }
         for (const g of body.matchAll(/\b(getContentPageForLabelOrId|getContentPageForLabel|getPageForLabelOrId|getPageForId|getPageForIdWithRestrictions|getCategoryPage|getProductPage)\s*\(/g)) {
           const at = open + g.index + g[0].length - 1;

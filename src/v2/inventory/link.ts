@@ -9,6 +9,9 @@ import type { JavaType, JavaUnit } from "./java";
 import type { TsModule } from "./react";
 import type { InventoryElement, InventoryLink, LinkKind, PendingRef } from "./types";
 
+/** An include whose path is an expression links to at most this many pages; more and it says nothing. */
+const MAX_EXPR_INCLUDES = 40;
+
 export interface LinkInput {
   elements: InventoryElement[];
   links: InventoryLink[];
@@ -255,7 +258,7 @@ export function linkInventory(input: LinkInput): { elements: InventoryElement[];
   const tilesByName = new Map(tilesDefs.map((d) => [d.name, d]));
   const UNKNOWN = "\u0001"; // a part of a view name only known at run time
   const escape = (x: string) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
-  const tilesPattern = new Map(tilesDefs.filter((d) => d.name.includes("*")).map((d) => [d, new RegExp(`^${escape(d.name).replace(/\\\*\\\*|\*\*/g, "(.*)").replace(/\\\*|\*/g, "([^/]*)")}$`)]));
+  const tilesPattern = new Map(tilesDefs.filter((d) => d.name.includes("*")).map((d) => [d, new RegExp(`^${escape(d.name).replace(/\*\*|\*/g, (w) => (w === "**" ? "(.*)" : "([^/]*)"))}$`)]));
   /** Template and attribute JSP paths of a definition, after `extends`, still with {n} placeholders. */
   const tilesParts = (d: TilesDef, depth = 0): { template?: string; attrs: Map<string, string> } => {
     const parent = d.extends && depth < 6 ? tilesByName.get(d.extends) : undefined;
@@ -346,7 +349,7 @@ export function linkInventory(input: LinkInput): { elements: InventoryElement[];
     }
     if (!value || /^\{?(REDIRECT|FORWARD)/i.test(value) || /^(redirect|forward):/.test(value)) return [];
     // Parts only known at run time ("*", or a local like {tmpl}) match any value, if something else is known.
-    const known = value.replace(/\{[a-z_$][\w$]*\}/g, UNKNOWN).replace(/\*/g, UNKNOWN);
+    const known = value.replace(/\{[^}]*\}/g, UNKNOWN).replace(/\*/g, UNKNOWN);
     if (known.replace(new RegExp(`[${UNKNOWN}./_-]`, "g"), "")) {
       const tiles = tilesView(known);
       if (tiles) {
@@ -515,9 +518,13 @@ export function linkInventory(input: LinkInput): { elements: InventoryElement[];
       case "jsp-include": {
         const target = p.target.startsWith("/") ? p.target : path.posix.join(path.posix.dirname(p.file), p.target);
         if (target.includes("${")) {
-          // Any page the expression can name: /payment/${code}.jsp → every JSP in /payment/.
+          // Any page the expression can name: /payment/${code}.jsp → every JSP in /payment/. Only when one
+          // part is an expression and a fixed folder comes before it; /${a}/${b}.jsp could be any page.
+          const pieces = p.target.split(/\$\{[^}]*\}/);
+          if (pieces.length !== 2 || !/\/[^/]+\/$/.test(pieces[0]) && !/\/[^/]+\/[^/]*$/.test(pieces[0])) break;
           const want = new RegExp(`${target.split(/\$\{[^}]*\}/).map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}$`);
-          for (const x of jsps) if (x.file !== p.file && want.test(x.file.startsWith("/") ? x.file : `/${x.file}`)) link(p.from, x.id, "includes", p.file, p.line);
+          const hits = jsps.filter((x) => x.file !== p.file && want.test(x.file.startsWith("/") ? x.file : `/${x.file}`));
+          if (hits.length <= MAX_EXPR_INCLUDES) for (const x of hits) link(p.from, x.id, "includes", p.file, p.line);
           break;
         }
         const j = jsps.find((x) => x.file === target || x.file === target.replace(/^\//, "") || x.file.endsWith(target.startsWith("/") ? target : `/${target}`));
