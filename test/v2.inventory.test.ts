@@ -337,3 +337,28 @@ public class ShopController {
     expect(left).not.toContain(page("pages/admin/pay/card.jsp"));
   });
 });
+
+describe("parts of the code, for mapping a large application one part at a time", () => {
+  const entry = (pkg: string, cls: string, m: string) => ({ id: `java:${pkg}.${cls}#${m}`, kind: "endpoint" as const, name: m, file: `src/main/java/${pkg.replace(/\./g, "/")}/${cls}.java`, line: 1, parent: `java:${pkg}.${cls}`, meta: { package: pkg } });
+  const many = (pkg: string, n: number) => Array.from({ length: n }, (_, i) => entry(pkg, "C", `m${i}`));
+  const elements = [
+    ...many("com.acme.shop.store.controller.cart", 30),
+    ...many("com.acme.shop.store.controller.order", 30),
+    ...many("com.acme.shop.admin.controller.products", 12),
+    ...many("com.acme.shop.admin.controller.tax", 2),
+    ...many("com.acme.shop.admin.controller.users", 5),
+  ];
+  const inv = { elements, links: [], entryPoints: elements.map((e) => e.id) } as unknown as Inventory;
+
+  it("splits big parts by their next package and leaves out generic words and the shared prefix", async () => {
+    const { codeParts } = await import("../src/v2/codeParts");
+    const parts = codeParts(inv);
+    expect(parts.map((p) => `${p.label}:${p.entryIds.length}`)).toEqual(["Admin:19", "Store · Cart:30", "Store · Order:30"]); // Admin is small enough to draw whole
+    expect(parts.flatMap((p) => p.entryIds).sort()).toEqual([...inv.entryPoints].sort());
+  });
+
+  it("does not split a small application", async () => {
+    const { codeParts } = await import("../src/v2/codeParts");
+    expect(codeParts({ ...inv, entryPoints: inv.entryPoints.slice(0, 1) })).toEqual([]);
+  });
+});

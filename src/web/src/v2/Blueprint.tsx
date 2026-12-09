@@ -30,7 +30,10 @@ interface BpNode { id: string; kind: string; name: string; lane: number; file: s
 interface BpEdge { id: string; from: string; to: string; kinds: string[]; count: number }
 interface Blueprint { nodes: BpNode[]; edges: BpEdge[]; lanes: string[]; hidden: number; total: number }
 
-export type MapFocus = { entry?: string; functionality?: string; epic?: string; area?: string } | null;
+export type MapFocus = { entry?: string; functionality?: string; epic?: string; area?: string; part?: string; whole?: string } | null;
+
+/** More entry points than this and the map opens on the parts of the code, one at a time. */
+const LARGE = 60;
 
 const W = 248;
 const GAP = 18;
@@ -168,16 +171,26 @@ export function BlueprintView({ ctx, focus, setFocus }: { ctx: ProjectContext; f
   const [error, setError] = useState<string | null>(null);
   const p = ctx.data.project;
   const [kind, id] = focus ? (Object.entries(focus).find(([, v]) => v) ?? []) : [];
-  const q = kind && id ? `?${kind}=${encodeURIComponent(id)}` : "";
+  const q = kind && id && kind !== "whole" ? `?${kind}=${encodeURIComponent(id)}` : "";
+  const parts = ctx.data.parts ?? [];
+  // A large application isn't drawn whole by default: pick a part of the code first.
+  const picking = !focus && parts.length > 1 && ctx.data.entryIndex.length > LARGE;
   useEffect(() => {
     setBp(null);
     setError(null);
-    api<Blueprint>(`/projects/${ctx.repoKey}/blueprint${q}`).then(setBp, (e: Error) => setError(e.message));
-  }, [ctx.repoKey, q, p.sha]);
+    if (picking) return;
+    let current = true;
+    api<Blueprint>(`/projects/${ctx.repoKey}/blueprint${q}`).then((b) => current && setBp(b), (e: Error) => current && setError(e.message));
+    return () => {
+      current = false;
+    };
+  }, [ctx.repoKey, q, p.sha, picking]);
   const scopeLabel = !id ? null
     : kind === "entry" ? (p.entries[id]?.title ?? ctx.data.entryIndex.find((e) => e.id === id)?.name ?? id)
     : kind === "functionality" ? p.functionalities.find((f) => f.id === id)?.name
     : kind === "epic" ? p.epics.find((e) => e.id === id)?.name
+    : kind === "part" ? parts.find((x) => x.id === id)?.label
+    : kind === "whole" ? null
     : p.areas.find((a) => a.id === id)?.name;
   const scopeValue = kind && id ? `${kind}:${id}` : "";
   const approved = p.epics.some((e) => e.status === "approved");
@@ -189,8 +202,20 @@ export function BlueprintView({ ctx, focus, setFocus }: { ctx: ProjectContext; f
         <select value={scopeValue} aria-label="What to draw"
           onChange={(e) => { const [k, v] = e.target.value.split(":"); setFocus(k ? { [k]: v } : null); }}
           className="h-7 max-w-[300px] rounded-[4px] border border-line-strong bg-bg px-2 text-[12px]">
-          <option value="">Whole application</option>
+          {parts.length > 1 && ctx.data.entryIndex.length > LARGE ? (
+            <>
+              <option value="">Choose a part of the code…</option>
+              <option value="whole:1">Whole application (busy)</option>
+            </>
+          ) : (
+            <option value="">Whole application</option>
+          )}
           {(kind === "entry" || kind === "functionality") && <option value={scopeValue}>{kind === "entry" ? "Flow" : "Functionality"} · {scopeLabel}</option>}
+          {parts.length > 1 && (
+            <optgroup label="Parts of the code">
+              {parts.map((x) => <option key={x.id} value={`part:${x.id}`}>{x.label} ({x.entries})</option>)}
+            </optgroup>
+          )}
           {p.areas.map((a) => (
             <optgroup key={a.id} label={a.name}>
               <option value={`area:${a.id}`}>{a.name} (whole area)</option>
@@ -198,7 +223,7 @@ export function BlueprintView({ ctx, focus, setFocus }: { ctx: ProjectContext; f
             </optgroup>
           ))}
         </select>
-        {scopeLabel && <Button size="sm" variant="ghost" onClick={() => setFocus(null)}><X size={12} /> Whole application</Button>}
+        {(scopeLabel || kind === "whole") && <Button size="sm" variant="ghost" onClick={() => setFocus(null)}><X size={12} /> {picking || (parts.length > 1 && ctx.data.entryIndex.length > LARGE) ? "All parts" : "Whole application"}</Button>}
         <CodeSearch ctx={ctx} />
         <span className="ml-auto" />
         {bp && (
@@ -213,13 +238,39 @@ export function BlueprintView({ ctx, focus, setFocus }: { ctx: ProjectContext; f
         )}
       </div>
       <div className="relative min-h-0 flex-1 bg-canvas">
-        {error ? <div className="p-8 text-danger">{error}</div> : !bp ? <div className="grid h-full place-items-center"><Spinner /></div> : bp.nodes.length === 0 ? (
+        {picking ? (
+          <PartPicker parts={parts} total={ctx.data.entryIndex.length} onPick={(part) => setFocus({ part })} />
+        ) : error ? <div className="p-8 text-danger">{error}</div> : !bp ? <div className="grid h-full place-items-center"><Spinner /></div> : bp.nodes.length === 0 ? (
           <div className="grid h-full place-items-center text-[13px] text-muted">Nothing to draw here.</div>
         ) : (
           <ReactFlowProvider>
             <Canvas bp={bp} focusKey={q} onOpen={ctx.openElement} onEntry={(id) => setFocus({ entry: id })} />
           </ReactFlowProvider>
         )}
+      </div>
+    </div>
+  );
+}
+
+/** A large application, part by part: each card opens that part's blueprint. */
+function PartPicker({ parts, total, onPick }: { parts: { id: string; label: string; entries: number }[]; total: number; onPick: (id: string) => void }) {
+  const max = Math.max(...parts.map((x) => x.entries));
+  return (
+    <div className="h-full overflow-y-auto px-6 py-5">
+      <div className="mb-3 text-[13px] text-muted">
+        {total} entry points in {parts.length} parts of the code, grouped by where they live. Open one to see its controllers, pages, services and data.
+      </div>
+      <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {parts.map((x) => (
+          <button key={x.id} onClick={() => onPick(x.id)}
+            className="rounded-[5px] border border-line bg-surface px-3 py-2.5 text-left shadow-card hover:border-text">
+            <div className="truncate text-[13px] font-medium text-text">{x.label}</div>
+            <div className="mt-1.5 flex items-center gap-2">
+              <div className="h-1 flex-1 rounded-full bg-line"><div className="h-1 rounded-full bg-accent" style={{ width: `${Math.max(4, (x.entries / max) * 100)}%` }} /></div>
+              <span className="font-mono text-[10.5px] text-faint">{x.entries} entry point{x.entries === 1 ? "" : "s"}</span>
+            </div>
+          </button>
+        ))}
       </div>
     </div>
   );

@@ -58,6 +58,8 @@ export interface ProjectPayload {
   breakdown: Breakdown;
   connections: Connections;
   entryIndex: EntryRow[];
+  /** Entry points grouped by where they live in the code, for mapping a large application part by part. */
+  parts: { id: string; label: string; entries: number }[];
   unreached: number;
 }
 

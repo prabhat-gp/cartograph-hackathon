@@ -6,7 +6,7 @@
 //   GET  /jobs/:id                          job progress
 //   GET  /projects/:key                     breakdown, connections, entry index
 //   GET  /projects/:key/architecture        modules and outside systems, read from the code
-//   GET  /projects/:key/blueprint           the code drawn (?entry= | ?functionality= | ?epic= | ?area=)
+//   GET  /projects/:key/blueprint           the code drawn (?entry= | ?functionality= | ?epic= | ?area= | ?part=)
 //   GET  /projects/:key/elements            search the inventory (?q=&kind=&view=unreached)
 //   GET  /projects/:key/elements/:id        one element: links, slice, code
 //   GET  /projects/:key/files               files (?status=unread)
@@ -20,6 +20,7 @@ import { resolveRepo } from "../server/repo";
 import { assertPublicRepo, isRemote, localRepoAllowed, takeMapBudget, takeVisitorCall, visitorOf, withCaller } from "../server/security";
 import { buildArchitecture } from "./architecture";
 import { buildBlueprint } from "./blueprint";
+import { codeParts } from "./codeParts";
 import { connections } from "./connections";
 import type { InventoryElement } from "./inventory/types";
 import { excerpts, getJob, runningJob, startAnalyze, startScan, startStories } from "./jobs";
@@ -122,7 +123,8 @@ export function v2Router(): Router {
       const el = byId.get(id)!;
       return { id, kind: el.kind, name: el.name, file: el.file, line: el.line, http: (el.meta?.http as string[] | undefined)?.[0] ?? (el.meta?.path as string | undefined) ?? (el.meta?.schedule as string | undefined) };
     });
-    res.json({ project: p, summary: summary(p), breakdown: breakdown(p, inv), connections: connections(p, inv), entryIndex, unreached: unreachedOf(inv).length });
+    const parts = codeParts(inv).map((c) => ({ id: c.id, label: c.label, entries: c.entryIds.length }));
+    res.json({ project: p, summary: summary(p), breakdown: breakdown(p, inv), connections: connections(p, inv), entryIndex, parts, unreached: unreachedOf(inv).length });
   }));
 
   r.get("/projects/:key/blueprint", guard((req, res) => {
@@ -136,6 +138,7 @@ export function v2Router(): Router {
     else if (req.query.functionality) focus = entriesOf([String(req.query.functionality)]);
     else if (req.query.epic) focus = entriesOf(p.epics.find((e) => e.id === String(req.query.epic))?.functionalityIds ?? []);
     else if (req.query.area) focus = entriesOf(p.epics.filter((e) => e.areaId === String(req.query.area)).flatMap((e) => e.functionalityIds));
+    else if (req.query.part) focus = codeParts(inv).find((c) => c.id === String(req.query.part))?.entryIds ?? [];
     if (focus && !focus.length) return fail(res, 404, "Nothing to draw for that selection.");
     const limit = Math.min(400, Math.max(20, Number(req.query.limit) || 160));
     res.json(buildBlueprint(inv, { focus, limit }));
