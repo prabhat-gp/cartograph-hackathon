@@ -256,3 +256,84 @@ describe("systems and item types found in any codebase", () => {
     expect(to).toContain("item:OrderEntry");
   });
 });
+
+describe("Spring MVC with Apache Tiles and JSP", () => {
+  const W = "web/src/main/webapp";
+  const tile = (name: string, body: string, template = "/layout/{1}/layout.jsp") =>
+    `<definition name="${name}" template="${template}"><put-attribute name="header" value="/layout/{1}/header.jsp"/><put-attribute name="body" value="${body}"/></definition>`;
+  const files = [
+    { path: "web/src/main/java/a/web/Views.java", content: `package a.web;\npublic interface Views {\n  interface Tiles {\n    final String PRODUCT = "product";\n    final String ADMIN_HOME = "admin-home";\n  }\n}\n` },
+    {
+      path: "web/src/main/java/a/web/ShopController.java",
+      content: `package a.web;
+@Controller
+public class ShopController {
+  @RequestMapping(value = {"/shop/product.html", "/shop/item.html"}, method = RequestMethod.GET)
+  public String product(Model model) {
+    StringBuilder template = new StringBuilder().append(Views.Tiles.PRODUCT).append(".").append(store.getStoreTemplate());
+    return template.toString();
+  }
+  @RequestMapping("/shop/checkout.html")
+  public String checkout(Model model) {
+    String tmpl = store.getStoreTemplate();
+    return "checkout." + tmpl;
+  }
+  @RequestMapping("/admin/home.html")
+  public String home() { return Views.Tiles.ADMIN_HOME; }
+  @RequestMapping("/admin/edit.html")
+  public String edit(Model model) { return home(); }
+}
+`,
+    },
+    {
+      path: `${W}/WEB-INF/tiles/tiles.xml`,
+      content: `<?xml version="1.0"?>\n<!DOCTYPE tiles-definitions PUBLIC "-//Apache//DTD Tiles 3.0//EN" "x">\n<tiles-definitions>\n${[
+        tile("product.*", "/pages/shop/product.jsp"),
+        tile("checkout.*", "/pages/shop/checkout.jsp"),
+        tile("checkout.plain", "/pages/plain/checkout.jsp", "/layout/plain/layout.jsp"),
+        tile("admin-home", "/pages/admin/home.jsp", "/layout/admin/layout.jsp"),
+        tile("admin-users", "/pages/admin/users.jsp", "/layout/admin/layout.jsp"),
+      ].join("\n")}\n</tiles-definitions>\n`,
+    },
+    ...["layout/bootstrap/layout.jsp", "layout/bootstrap/header.jsp", "layout/plain/layout.jsp", "layout/admin/layout.jsp", "pages/plain/checkout.jsp", "pages/admin/home.jsp", "pages/admin/users-grid.jsp", "pages/admin/pay/card.jsp", "pages/admin/pay/cash.jsp"].map((p) => ({ path: `${W}/${p}`, content: "<div></div>" })),
+    { path: `${W}/layout/bootstrap/header.jsp`, content: `<jsp:include page="/layout/bootstrap/menu.jsp"/>` },
+    { path: `${W}/layout/bootstrap/menu.jsp`, content: "<nav></nav>" },
+    { path: `${W}/pages/shop/product.jsp`, content: "<div>${product.name}</div>" },
+    { path: `${W}/pages/shop/checkout.jsp`, content: `<jsp:include page="/pages/admin/pay/\${method.code}.jsp"></jsp:include>` },
+    { path: `${W}/pages/admin/users.jsp`, content: `<c:set var="gridHeader" value="/pages/admin/users-grid.jsp" scope="request"/>` },
+  ];
+  const inv = buildInventory("acme", "sha", files);
+  const page = (p: string) => `jsp:${W}/${p}`;
+  const ctl = "java:a.web.ShopController";
+
+  it("reads every method of a class whose mapping lists paths in braces", () => {
+    expect(el(inv, `${ctl}#product`)?.meta?.http).toEqual(["GET /shop/product.html", "GET /shop/item.html"]);
+    expect(inv.entryPoints).toEqual(expect.arrayContaining([`${ctl}#product`, `${ctl}#checkout`, `${ctl}#home`, `${ctl}#edit`]));
+  });
+
+  it("follows a view name through a Tiles definition to the page's own JSP, not the shared layout", () => {
+    expect(has(inv, `${ctl}#product`, page("pages/shop/product.jsp"), "renders")).toBe(true);
+    expect(has(inv, `${ctl}#product`, page("layout/bootstrap/header.jsp"))).toBe(false);
+    expect(has(inv, `${ctl}#home`, page("pages/admin/home.jsp"), "renders")).toBe(true);
+    expect(has(inv, `${ctl}#home`, page("layout/admin/layout.jsp"))).toBe(false);
+    expect(el(inv, page("layout/admin/layout.jsp"))?.meta?.layout).toBe("tiles");
+  });
+
+  it("a name only partly known until run time renders every definition it can mean", () => {
+    expect(has(inv, `${ctl}#checkout`, page("pages/shop/checkout.jsp"), "renders")).toBe(true);
+    expect(has(inv, `${ctl}#checkout`, page("pages/plain/checkout.jsp"), "renders")).toBe(true);
+  });
+
+  it("a method returning another method's view renders that view", () => {
+    expect(has(inv, `${ctl}#edit`, page("pages/admin/home.jsp"), "renders")).toBe(true);
+  });
+
+  it("links JSPs named in a variable or by an expression, and counts what layouts include as reached", () => {
+    expect(has(inv, page("pages/admin/users.jsp"), page("pages/admin/users-grid.jsp"), "includes")).toBe(true);
+    expect(has(inv, page("pages/shop/checkout.jsp"), page("pages/admin/pay/card.jsp"), "includes")).toBe(true);
+    expect(has(inv, page("pages/shop/checkout.jsp"), page("pages/admin/pay/cash.jsp"), "includes")).toBe(true);
+    const left = unreached(inv, allSlices(inv)).map((e) => e.id);
+    expect(left).not.toContain(page("layout/bootstrap/menu.jsp"));
+    expect(left).not.toContain(page("pages/admin/pay/card.jsp"));
+  });
+});

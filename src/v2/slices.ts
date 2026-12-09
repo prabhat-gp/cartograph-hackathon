@@ -23,6 +23,9 @@ export interface Slice {
   truncated: boolean;
 }
 
+/** Walked first, so a long slice still shows the page a controller renders and the APIs it calls. */
+const FIRST: Partial<Record<LinkKind, number>> = { renders: 0, http: 1, places: 2, includes: 3, runs: 4 };
+
 export function outgoing(inv: Inventory): Map<string, InventoryLink[]> {
   const out = new Map<string, InventoryLink[]>();
   for (const l of inv.links) {
@@ -31,6 +34,7 @@ export function outgoing(inv: Inventory): Map<string, InventoryLink[]> {
     if (list) list.push(l);
     else out.set(l.from, [l]);
   }
+  for (const list of out.values()) list.sort((a, b) => (FIRST[a.kind] ?? 9) - (FIRST[b.kind] ?? 9));
   return out;
 }
 
@@ -78,6 +82,16 @@ export function unreached(inv: Inventory, slices: Map<string, Slice>): Inventory
   const reached = new Set<string>();
   for (const s of slices.values()) for (const step of s.steps) if (!step.entry) reached.add(step.id);
   for (const id of slices.keys()) reached.add(id);
+  // A Tiles layout wraps every page, and what it includes (header, footer, scripts) comes with it.
+  const includes = new Map<string, string[]>();
+  for (const l of inv.links) if (l.kind === "includes") includes.set(l.from, [...(includes.get(l.from) ?? []), l.to]);
+  const queue = inv.elements.filter((e) => e.meta?.layout).map((e) => e.id);
+  while (queue.length) {
+    const id = queue.pop()!;
+    if (reached.has(id)) continue;
+    reached.add(id);
+    queue.push(...(includes.get(id) ?? []));
+  }
   const behaviour = new Set(["method", "component", "hook", "function", "jsp-page", "cms-page", "business-process", "cronjob"]);
   const byId = new Map(inv.elements.map((e) => [e.id, e]));
   // Interfaces are often classified by layer (VoucherFacade is a "facade"); something implementing them gives them away.

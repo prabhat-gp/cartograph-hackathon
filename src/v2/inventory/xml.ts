@@ -37,7 +37,7 @@ export function xmlTags(source: string): Tag[] {
   return tags;
 }
 
-export type XmlKind = "spring" | "items" | "extension" | "process" | "other";
+export type XmlKind = "spring" | "items" | "extension" | "process" | "tiles" | "other";
 
 export function xmlKind(path: string, tags: Tag[]): XmlKind {
   const root = tags.find((t) => !t.close && !t.name.startsWith("?"))?.name.replace(/^\w+:/, "");
@@ -45,6 +45,7 @@ export function xmlKind(path: string, tags: Tag[]): XmlKind {
   if (root === "items" || /-items\.xml$/i.test(path)) return "items";
   if (root === "process") return "process";
   if (root === "beans") return "spring";
+  if (root === "tiles-definitions") return "tiles";
   return "other";
 }
 
@@ -152,6 +153,28 @@ export function parseXml(file: SourceFile): ParsedFile & { xmlKind: XmlKind } {
       const actions = tags.filter((t) => t.name === "action" && !t.close && t.attrs.id);
       elements.push({ id, kind: "business-process", name: root.attrs.name, file: file.path, line: root.line, meta: { ...(root.attrs.start ? { start: root.attrs.start } : {}), steps: actions.map((a) => a.attrs.id) } });
       for (const a of actions) if (a.attrs.bean) pending.push({ type: "bean-ref", from: id, bean: a.attrs.bean, kind: "runs", ...at(a.line) });
+    }
+  } else if (kind === "tiles") {
+    // <definition name="product.*" template="/layout.jsp" extends="base"><put-attribute name="body" value="/pages/{1}/product.jsp"/>
+    let def: Extract<PendingRef, { type: "tiles-def" }> | undefined;
+    let depth = 0;
+    for (const tag of tags) {
+      if (tag.name === "definition") {
+        if (tag.close) {
+          if (--depth === 0 && def) pending.push(def);
+          if (depth === 0) def = undefined;
+          continue;
+        }
+        if (depth++ === 0 && tag.attrs.name) {
+          def = { type: "tiles-def", name: tag.attrs.name, attrs: [], ...at(tag.line), ...(tag.attrs.template ? { template: tag.attrs.template } : {}), ...(tag.attrs.extends ? { extends: tag.attrs.extends } : {}) };
+        }
+        if (tag.selfClose) {
+          if (--depth === 0 && def) pending.push(def);
+          if (depth === 0) def = undefined;
+        }
+      } else if (def && depth === 1 && !tag.close && /^(put-attribute|add-attribute)$/.test(tag.name) && tag.attrs.value) {
+        def.attrs.push({ name: tag.attrs.name ?? "", value: tag.attrs.value });
+      }
     }
   }
   return { elements, links, pending, xmlKind: kind };

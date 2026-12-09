@@ -180,6 +180,73 @@ export function mappingOf(anns: JavaAnnotation[]): { methods: string[]; paths: s
   return undefined;
 }
 
+/** Only string literals and constant names joined by `+`: something `evaluate` can resolve. */
+const PLAIN_TERM = /^\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)(?:\s*\+\s*(?:"(?:[^"\\]|\\.)*"|[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*))*\s*$/;
+
+/**
+ * A view name assembled in a local before it is returned, as older Spring MVC code does:
+ * `StringBuilder t = new StringBuilder().append(Constants.PRODUCT).append(".").append(store.getTemplate());
+ * return t.toString();` becomes `Constants.PRODUCT + "." + "*"`, where `*` is a part only known at run time.
+ * `code` is the masked source (strings blanked), `source` the original; offsets are shared.
+ */
+export function builtView(code: string, source: string, expr: string, bodyOpen: number, returnAt: number): string {
+  const m = expr.match(/^([a-z_$][\w$]*)\s*(?:\.\s*toString\s*\(\s*\))?$/);
+  if (!m) return expr;
+  const name = m[1];
+  const before = code.slice(bodyOpen, returnAt);
+  const decl = [...before.matchAll(new RegExp(`\\b(?:StringBuilder|StringBuffer|String|var)\\s+${name.replace(/\$/g, "\\$")}\\s*=(?!=)`, "g"))].at(-1);
+  if (!decl) return expr;
+  const end = (from: number) => {
+    let depth = 0;
+    for (let i = from; i < returnAt; i++) {
+      const c = code[i];
+      if (c === "(" || c === "{" || c === "[") depth++;
+      else if (c === ")" || c === "}" || c === "]") depth--;
+      else if (c === ";" && depth <= 0) return i;
+    }
+    return -1;
+  };
+  const term = (t: string) => (PLAIN_TERM.test(t) ? t.trim() : '"*"');
+  /** The `.append(x)` arguments between from and to, outermost only. */
+  const appends = (from: number, to: number): string[] => {
+    const out: string[] = [];
+    let after = from;
+    for (const a of code.slice(from, to).matchAll(/\.\s*append\s*\(/g)) {
+      const paren = from + a.index + a[0].length - 1;
+      if (paren < after) continue;
+      const close = matchBracket(code, paren);
+      if (close < 0 || close > to) break;
+      out.push(term(source.slice(paren + 1, close)));
+      after = close;
+    }
+    return out;
+  };
+  const value = (from: number, to: number): string[] => {
+    const text = source.slice(from, to).trim();
+    const ctor = code.slice(from, to).match(/^\s*new\s+String(?:Builder|Buffer)\s*\(/);
+    if (!ctor) return [term(text)];
+    const paren = from + ctor[0].length - 1;
+    const close = matchBracket(code, paren);
+    if (close < 0) return ['"*"'];
+    const arg = source.slice(paren + 1, close).trim();
+    return [...(arg && !/^\d+$/.test(arg) ? [term(arg)] : []), ...appends(close, to)];
+  };
+  const declAt = bodyOpen + decl.index! + decl[0].length;
+  const declEnd = end(declAt);
+  if (declEnd < 0) return expr;
+  let parts = value(declAt, declEnd);
+  const later = new RegExp(`(?<![\\w$.])${name.replace(/\$/g, "\\$")}\\s*(\\.\\s*append\\s*\\(|\\+=|=(?!=))`, "g");
+  for (const u of code.slice(declEnd, returnAt).matchAll(later)) {
+    const at = declEnd + u.index!;
+    const stop = end(at);
+    if (stop < 0) break;
+    if (u[1] === "+=") parts.push(term(source.slice(at + u[0].length, stop)));
+    else if (u[1].startsWith("=")) parts = value(at + u[0].length, stop);
+    else parts.push(...appends(at + name.length, stop));
+  }
+  return parts.length ? parts.join(" + ") : expr;
+}
+
 export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
   const source = file.content;
   const m = maskJava(source);
@@ -376,6 +443,12 @@ export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
     while (i < d.close) {
       const ch = code[i];
       if (ch === "{") {
+        // An annotation's array argument, as in @RequestMapping(value = {"/a", "/b"}), is not a body.
+        const ann = spans.find((s) => s.start < i && i < s.end);
+        if (ann) {
+          i = ann.end;
+          continue;
+        }
         const close = matchBracket(code, i);
         if (close < 0) break;
         if (nested.some((o) => o.open === i)) {
@@ -472,8 +545,9 @@ export function parseJava(file: SourceFile): ParsedFile & { unit: JavaUnit } {
       if (type.kind === "controller" || type.kind === "cms-controller") {
         for (const r of body.matchAll(/\breturn\s+([^;]+);/g)) {
           const at = open + r.index;
-          const expr = source.slice(at + r[0].indexOf(r[1]), at + r[0].indexOf(r[1]) + r[1].length).trim();
-          if (/^(null|true|false|\d)/.test(expr) || /^new\s/.test(expr)) continue;
+          const raw = source.slice(at + r[0].indexOf(r[1]), at + r[0].indexOf(r[1]) + r[1].length).trim();
+          if (/^(null|true|false|\d)/.test(raw) || /^new\s/.test(raw)) continue;
+          const expr = builtView(code, source, raw, open, at);
           pending.push({ type: "java-view", from: method.id, expr, file: file.path, line: m.lineAt(at) });
         }
         for (const g of body.matchAll(/\b(getContentPageForLabelOrId|getContentPageForLabel|getPageForLabelOrId|getPageForId|getPageForIdWithRestrictions|getCategoryPage|getProductPage)\s*\(/g)) {

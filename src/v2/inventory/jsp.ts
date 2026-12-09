@@ -71,8 +71,14 @@ export function parseJsp(file: SourceFile): ParsedFile {
     usedTags.add(`${t[1]}:${t[2]}`);
     pending.push({ type: "jsp-tag", from: id, tagdir: dir, tag: t[2], file: file.path, line: lineAt(t.index) });
   }
-  for (const inc of text.matchAll(/<%@\s*include\s+file\s*=\s*"([^"]+)"|<jsp:include\s+page\s*=\s*"([^"$]+)"/g)) {
-    pending.push({ type: "jsp-include", from: id, target: inc[1] ?? inc[2], file: file.path, line: lineAt(inc.index) });
+  // Static includes, includes whose path is partly an expression (/payment/${code}.jsp), and a
+  // JSP path handed on in a variable (<c:set var="gridHeader" value="/x-gridHeader.jsp"/>) for another page to include.
+  const included = new Set<string>();
+  for (const inc of text.matchAll(/<%@\s*include\s+file\s*=\s*"([^"]+)"|<jsp:include\s+page\s*=\s*"([^"]+)"|<(?:c:set|jsp:param)\s[^>]*value\s*=\s*"([^"$]+\.jspf?)"/g)) {
+    const target = (inc[1] ?? inc[2] ?? inc[3]).trim();
+    if (included.has(target) || /^\$\{[^}]*\}$/.test(target) || !target.replace(/\$\{[^}]*\}/g, "").replace(/[/.]|jspf?$/g, "")) continue;
+    included.add(target);
+    pending.push({ type: "jsp-include", from: id, target, file: file.path, line: lineAt(inc.index) });
   }
   const slots = [...new Set([...text.matchAll(/<cms:pageSlot\s[^>]*position\s*=\s*"([^"]+)"/g)].map((s) => s[1]))];
   const model = [...new Set([...text.matchAll(/\$\{\s*!?\s*([A-Za-z_]\w*)/g)].map((v) => v[1]).filter((v) => !EL_SKIP.has(v)))].slice(0, 40);

@@ -130,6 +130,8 @@ export type PendingRef =
   | { type: "java-new"; from: string; className: string; file: string; line: number }
   | { type: "java-type"; from: string; typeName: string; kind: "implements" | "extends" | "injects"; bean?: string; file: string; line: number }
   | { type: "java-view"; from: string; expr: string; file: string; line: number }
+  /** An Apache Tiles definition: a view name (maybe with * wildcards) and the JSPs it is assembled from. */
+  | { type: "tiles-def"; name: string; template?: string; extends?: string; attrs: { name: string; value: string }[]; file: string; line: number }
   | { type: "java-cms-page"; from: string; expr: string; file: string; line: number }
   | { type: "java-process"; from: string; args: string[]; file: string; line: number }
   | { type: "bean-class"; from: string; className: string; file: string; line: number }

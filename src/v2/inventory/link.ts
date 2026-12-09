@@ -247,6 +247,117 @@ export function linkInventory(input: LinkInput): { elements: InventoryElement[];
     const v = view.replace(/^\/+/, "").replace(/\.jspf?$/, "").toLowerCase();
     return jspByView.get(v) ?? jsps.find((j) => j.file.toLowerCase().endsWith(`/${v}.jsp`) || j.file.toLowerCase().endsWith(`/templates/${v}.html`));
   };
+  // ------------------------------------------------------------ Apache Tiles
+  // A controller returns a definition name ("product.bootstrap"); the definition names the
+  // layout JSP and the JSPs put into it, with {1}… standing for the name's * wildcards.
+  type TilesDef = Extract<PendingRef, { type: "tiles-def" }>;
+  const tilesDefs = input.pending.filter((p): p is TilesDef => p.type === "tiles-def");
+  const tilesByName = new Map(tilesDefs.map((d) => [d.name, d]));
+  const UNKNOWN = "\u0001"; // a part of a view name only known at run time
+  const escape = (x: string) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+  const tilesPattern = new Map(tilesDefs.filter((d) => d.name.includes("*")).map((d) => [d, new RegExp(`^${escape(d.name).replace(/\\\*\\\*|\*\*/g, "(.*)").replace(/\\\*|\*/g, "([^/]*)")}$`)]));
+  /** Template and attribute JSP paths of a definition, after `extends`, still with {n} placeholders. */
+  const tilesParts = (d: TilesDef, depth = 0): { template?: string; attrs: Map<string, string> } => {
+    const parent = d.extends && depth < 6 ? tilesByName.get(d.extends) : undefined;
+    const base = parent ? tilesParts(parent, depth + 1) : { attrs: new Map<string, string>() };
+    const attrs = new Map(base.attrs);
+    for (const a of d.attrs) attrs.set(a.name || a.value, a.value);
+    return { template: d.template ?? base.template, attrs };
+  };
+  // Layout or page? A slot like "header" holds the same few JSPs across definitions; "body" holds a
+  // different one in each. A template used by more than one definition is a layout.
+  const templateUse = new Map<string, number>();
+  const slots = new Map<string, { defs: number; values: Set<string> }>();
+  for (const d of tilesDefs) {
+    const { template, attrs } = tilesParts(d);
+    if (template) templateUse.set(template, (templateUse.get(template) ?? 0) + 1);
+    for (const [name, v] of attrs) {
+      const slot = slots.get(name) ?? { defs: 0, values: new Set<string>() };
+      slot.defs++;
+      slot.values.add(v);
+      slots.set(name, slot);
+    }
+  }
+  const layoutSlot = (name: string) => {
+    const slot = slots.get(name);
+    return !!slot && slot.defs >= 2 && slot.values.size <= slot.defs / 2;
+  };
+  const jspsAt = (pathPattern: string): InventoryElement[] => {
+    const want = new RegExp(`${escape(pathPattern.replace(/^\/+/, "/").toLowerCase()).replace(new RegExp(UNKNOWN, "g"), "[^/]+")}$`);
+    return jsps.filter((j) => want.test(`/${j.file.toLowerCase()}`));
+  };
+  /** The JSPs a view name renders through Tiles: the page's own, and the shared layout around it. */
+  const tilesView = (view: string, depth = 0): { page: InventoryElement[]; layout: InventoryElement[] } | undefined => {
+    if (!tilesDefs.length || depth > 4) return undefined;
+    // The definitions this name can mean: an exact one, else the first wildcard one that matches
+    // (as Tiles picks). With a part only known at run time, every definition it could be:
+    // "checkout.{template}" is checkout.* and also checkout.generic and checkout.december.
+    const matches: { def: TilesDef; groups: string[] }[] = [];
+    const exact = tilesByName.get(view);
+    if (exact) matches.push({ def: exact, groups: [] });
+    else {
+      for (const [d, re] of tilesPattern) {
+        const m = view.match(re);
+        if (m) {
+          matches.push({ def: d, groups: m.slice(1) });
+          break;
+        }
+      }
+      if (view.includes(UNKNOWN)) {
+        const could = new RegExp(`^${escape(view).replace(new RegExp(UNKNOWN, "g"), "[^/]+")}$`);
+        for (const d of tilesDefs) if (!d.name.includes("*") && could.test(d.name)) matches.push({ def: d, groups: [] });
+      }
+    }
+    if (!matches.length) return undefined;
+    const page: InventoryElement[] = [];
+    const layout: InventoryElement[] = [];
+    for (const { def, groups } of matches) {
+      const fill = (v: string) => v.replace(/\{(\d+)\}/g, (_, n) => (groups[Number(n) - 1] && !groups[Number(n) - 1].includes(UNKNOWN) ? groups[Number(n) - 1] : UNKNOWN));
+      const { template, attrs } = tilesParts(def);
+      if (template) ((templateUse.get(template) ?? 0) >= 2 ? layout : page).push(...jspsAt(fill(template)));
+      for (const [name, v] of attrs) {
+        if (/\.jspf?$/i.test(v)) (layoutSlot(name) ? layout : page).push(...jspsAt(fill(v)));
+        else if (tilesByName.has(fill(v)) || [...tilesPattern.values()].some((re) => re.test(fill(v)))) {
+          const nested = tilesView(fill(v), depth + 1); // an attribute that is itself a definition
+          if (nested) page.push(...nested.page), layout.push(...nested.layout);
+        }
+      }
+    }
+    return page.length ? { page, layout } : layout.length ? { page: layout, layout: [] } : undefined;
+  };
+
+  /** What a controller method's returned view expression renders. A call to another method of the
+   *  same class (`return showForm(model);`) renders whatever that method returns. */
+  const viewsByMethod = new Map<string, string[]>();
+  for (const p of input.pending) if (p.type === "java-view") viewsByMethod.set(p.from, [...(viewsByMethod.get(p.from) ?? []), p.expr]);
+  const viewJsps = (from: string, expr: string, depth = 0, seen = new Set<string>()): InventoryElement[] => {
+    const owner = methodOwner(from);
+    const value = evaluate(expr, owner);
+    if (value.includes("{call}")) {
+      const callee = expr.match(/^(?:this\s*\.\s*)?([a-z_$][\w$]*)\s*\(/);
+      if (!callee || !owner || depth > 3) return [];
+      const out: InventoryElement[] = [];
+      for (const id of methodsNamed(owner, callee[1])) {
+        if (seen.has(id)) continue;
+        seen.add(id);
+        for (const e of viewsByMethod.get(id) ?? []) out.push(...viewJsps(id, e, depth + 1, seen));
+      }
+      return out;
+    }
+    if (!value || /^\{?(REDIRECT|FORWARD)/i.test(value) || /^(redirect|forward):/.test(value)) return [];
+    // Parts only known at run time ("*", or a local like {tmpl}) match any value, if something else is known.
+    const known = value.replace(/\{[a-z_$][\w$]*\}/g, UNKNOWN).replace(/\*/g, UNKNOWN);
+    if (known.replace(new RegExp(`[${UNKNOWN}./_-]`, "g"), "")) {
+      const tiles = tilesView(known);
+      if (tiles) {
+        for (const j of tiles.layout) j.meta = { ...j.meta, layout: "tiles" };
+        return [...new Set(tiles.page)];
+      }
+    }
+    const jsp = jspForView(value.replace(/^\{[^}]*\}/, ""));
+    return jsp ? [jsp] : [];
+  };
+
   const cmsByUid = new Map<string, InventoryElement>();
   for (const el of byId.values()) {
     if (el.kind === "cms-page") {
@@ -352,13 +463,9 @@ export function linkInventory(input: LinkInput): { elements: InventoryElement[];
         if (t && t.kind !== "model" && t.kind !== "class") link(p.from, t.id, "calls", p.file, p.line);
         break;
       }
-      case "java-view": {
-        const value = evaluate(p.expr, methodOwner(p.from));
-        if (!value || value.includes("{call}") || /^\{?(REDIRECT|FORWARD)/i.test(value) || /^(redirect|forward):/.test(value)) break;
-        const jsp = jspForView(value.replace(/^\{[^}]*\}/, ""));
-        if (jsp) link(p.from, jsp.id, "renders", p.file, p.line);
+      case "java-view":
+        for (const j of viewJsps(p.from, p.expr)) link(p.from, j.id, "renders", p.file, p.line);
         break;
-      }
       case "java-cms-page": {
         const value = evaluate(p.expr, methodOwner(p.from)).toLowerCase();
         const page = cmsByUid.get(`page:${value}`) ?? cmsByUid.get(`label:${value}`);
@@ -407,6 +514,12 @@ export function linkInventory(input: LinkInput): { elements: InventoryElement[];
       }
       case "jsp-include": {
         const target = p.target.startsWith("/") ? p.target : path.posix.join(path.posix.dirname(p.file), p.target);
+        if (target.includes("${")) {
+          // Any page the expression can name: /payment/${code}.jsp → every JSP in /payment/.
+          const want = new RegExp(`${target.split(/\$\{[^}]*\}/).map((x) => x.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}$`);
+          for (const x of jsps) if (x.file !== p.file && want.test(x.file.startsWith("/") ? x.file : `/${x.file}`)) link(p.from, x.id, "includes", p.file, p.line);
+          break;
+        }
         const j = jsps.find((x) => x.file === target || x.file === target.replace(/^\//, "") || x.file.endsWith(target.startsWith("/") ? target : `/${target}`));
         if (j) link(p.from, j.id, "includes", p.file, p.line);
         break;
