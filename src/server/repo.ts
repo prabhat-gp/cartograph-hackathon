@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
+import { githubEnv } from "../ingest/git";
 import type { CommitInfo, RepoRef } from "../shared/graph";
 import { dataDir } from "./store";
 
@@ -62,22 +63,12 @@ export function isSourcePath(p: string): boolean {
   return SOURCE_EXT.has(path.posix.extname(base));
 }
 
-/**
- * Auth for private GitHub repos: a read-only GITHUB_TOKEN sent as a per-command
- * header (never written to .git/config or anywhere on disk).
- */
-function githubAuth(location: string): string[] {
-  const token = process.env.GITHUB_TOKEN?.trim();
-  if (!token || !location.startsWith("https://github.com/")) return [];
-  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
-  return ["-c", `http.https://github.com/.extraheader=AUTHORIZATION: basic ${basic}`];
-}
-
 async function git(cwd: string, args: string[], opts: { input?: string } = {}): Promise<string> {
-  const { stdout } = await exec("git", args, {
+  // core.quotepath=false keeps non-ASCII file names readable in ls-tree and diff output.
+  const { stdout } = await exec("git", ["-c", "core.quotepath=false", ...args], {
     cwd,
     maxBuffer: 256 * 1024 * 1024,
-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() },
     ...(opts.input !== undefined ? { input: opts.input } : {}),
   } as Parameters<typeof exec>[2]);
   return stdout.toString();
@@ -135,15 +126,17 @@ export async function syncRepo(
 
   if (!existsSync(path.join(dir, ".git"))) {
     await mkdir(path.dirname(dir), { recursive: true });
-    await exec("git", [...githubAuth(repo.location), "clone", "--quiet", "--no-tags", "--filter=blob:none", repo.location, dir], {
+    // The GitHub token goes in through the environment (githubEnv), never argv: argv shows up in
+    // process lists and in error messages, and a second header makes GitHub answer 400.
+    await exec("git", ["clone", "--quiet", "--no-tags", "--filter=blob:none", repo.location, dir], {
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() },
     }).catch(() => {
       const hint = process.env.GITHUB_TOKEN ? "Does the GitHub token have access to it?" : "Is it public? For a private repo, set GITHUB_TOKEN.";
       throw new Error(`Could not clone ${repo.name}. ${hint}`);
     });
   } else {
-    await git(dir, [...githubAuth(repo.location), "fetch", "--quiet", "--no-tags", "origin"]);
+    await git(dir, ["fetch", "--quiet", "--no-tags", "origin"]);
   }
 
   let branch = opts.branch;
@@ -155,6 +148,31 @@ export async function syncRepo(
   // Fail loudly if a webhook names a commit we can't see.
   await git(dir, ["cat-file", "-e", `${sha}^{commit}`]);
   return { dir, sha, branch };
+}
+
+export interface TreeEntry {
+  path: string;
+  object: string;
+  size: number;
+}
+
+/** Every file in the tree at `sha`, with its blob id and size. */
+export async function listTree(dir: string, sha: string): Promise<TreeEntry[]> {
+  return (await git(dir, ["ls-tree", "-r", "-l", "--full-tree", sha]))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => {
+      const [meta, p] = line.split("\t");
+      const parts = meta.trim().split(/\s+/);
+      return { path: p, object: parts[2], size: Number(parts[3]) || 0, type: parts[1] };
+    })
+    .filter((e) => e.type === "blob")
+    .map(({ path: p, object, size }) => ({ path: p, object, size }));
+}
+
+/** File contents for tree entries, read from git objects (undefined when missing). */
+export function readEntries(dir: string, entries: TreeEntry[]): Promise<(string | undefined)[]> {
+  return readBlobs(dir, entries.map((e) => e.object));
 }
 
 /** Read the analysable source files at `sha` straight from git objects. */
@@ -204,7 +222,7 @@ export async function snapshotRepo(
 async function readBlobs(dir: string, objects: string[]): Promise<(string | undefined)[]> {
   if (objects.length === 0) return [];
   const out = await new Promise<Buffer>((resolve, reject) => {
-    const child = execFile("git", ["cat-file", "--batch"], { cwd: dir, encoding: "buffer", maxBuffer: 512 * 1024 * 1024 }, (err, stdout) =>
+    const child = execFile("git", ["cat-file", "--batch"], { cwd: dir, encoding: "buffer", maxBuffer: 512 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() } }, (err, stdout) =>
       err ? reject(err) : resolve(stdout as unknown as Buffer),
     );
     child.stdin?.end(objects.join("\n") + "\n");

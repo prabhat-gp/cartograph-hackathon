@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { CartographGraph, CartographNode } from "../src/shared/graph";
 import type { RepoFile, RepoSnapshot } from "../src/server/repo";
 import {
-  budgetGroups, cleanFlows, compactGraph, concurrentMap, fallbackGroups,
+  budgetGroups, checkReaderEdges, cleanFlows, compactGraph, concurrentMap, fallbackGroups,
   isSuppliedEvidence, mergeComponents, mergeReaderEdges, numberReaderEdges, remapEdges,
   renderFiles, reviewFiles, scoutInput, toNode,
 } from "../src/server/brain/util";
@@ -212,4 +212,23 @@ it("drains in-flight readers and stops scheduling after a fatal failure", async 
   })).rejects.toThrow("aborted");
   expect(started).toEqual([1, 2]);
   expect(finished).toBe(true);
+});
+
+describe("reader citations", () => {
+  const code = file("api/db.ts", 4, "import pg from \"pg\";\n\nexport const db = new pg.Pool({});");
+  const edge = (path: string, line: number, snippet: string): ReaderOutput["edges"][number] => ({ ...dependency, evidence: [{ path, line, snippet }] });
+
+  it("keeps citations found in the reader's files, corrects their line numbers and drops invented ones", () => {
+    const out: ReaderOutput = { newComponents: [], componentNotes: [], edges: [
+      edge("api/db.ts", 1, "export const db = new pg.Pool({});"),
+      edge("api/db.ts", 1, "import { Pool } from 'pg'"),
+      edge("web/lib/api.ts", 15, "return fetch('/api/orders')"),
+    ] };
+    const checked = checkReaderEdges(out, [code]);
+    expect(checked.total).toBe(3);
+    expect(checked.kept).toBe(1);
+    expect(checked.output.edges).toHaveLength(1);
+    expect(checked.output.edges[0].evidence[0]).toMatchObject({ path: "api/db.ts", line: 3 });
+    expect(checked.rejected).toHaveLength(2);
+  });
 });

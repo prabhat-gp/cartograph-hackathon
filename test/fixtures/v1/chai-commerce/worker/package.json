@@ -1,0 +1,11 @@
+{
+  "name": "@chai/worker",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "tsx watch src/index.ts", "start": "node dist/index.js" },
+  "dependencies": {
+    "@sendgrid/mail": "^8.1.4",
+    "bullmq": "^5.34.0",
+    "pg": "^8.13.1"
+  }
+}

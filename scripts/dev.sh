@@ -20,8 +20,6 @@ TOKEN=$(grep -E '^CARTOGRAPH_ACCESS_TOKEN=' .env | tail -1 | cut -d= -f2-)
 if [ "${1:-}" = "fixture" ] || [ "${1:-}" = "test" ]; then
   [ "$1" = "fixture" ] && export CARTOGRAPH_BRAIN=fixture CARTOGRAPH_DATA_DIR="$PWD/.cartograph-dev"
   [ "$1" = "test" ] && export CARTOGRAPH_DATA_DIR="$PWD/.cartograph-test"
-  [ -d .playground/chai-commerce ] || git clone -q ../chai-commerce .playground/chai-commerce
-  export CARTOGRAPH_DEMO_REPO=.playground/chai-commerce CARTOGRAPH_LOCAL_REPOS="$PWD/.playground/chai-commerce"
 fi
 
 echo "Building UI…"; npx vite build --logLevel error

@@ -7,8 +7,27 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
+/**
+ * A read-only GITHUB_TOKEN for git's own network calls, passed through the environment so it
+ * never shows up in a process list. A partial clone fetches file contents on demand while we
+ * blame or diff, and those fetches need the same credentials as the clone did.
+ */
+export function githubEnv(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const token = env.GITHUB_TOKEN?.trim();
+  if (!token) return {};
+  const basic = Buffer.from(`x-access-token:${token}`).toString("base64");
+  const n = Number(env.GIT_CONFIG_COUNT) || 0;
+  return {
+    GIT_CONFIG_COUNT: String(n + 1),
+    [`GIT_CONFIG_KEY_${n}`]: "http.https://github.com/.extraheader",
+    [`GIT_CONFIG_VALUE_${n}`]: `AUTHORIZATION: basic ${basic}`,
+  };
+}
+
 async function git(cwd: string, args: string[]): Promise<string> {
-  const { stdout } = await run("git", args, { cwd, maxBuffer: 256 * 1024 * 1024 });
+  const { stdout } = await run("git", ["-c", "core.quotepath=false", ...args], {
+    cwd, maxBuffer: 256 * 1024 * 1024, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", ...githubEnv() },
+  });
   return stdout;
 }
 

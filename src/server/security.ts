@@ -39,12 +39,18 @@ export function isRemote(req: Request): boolean {
 
 interface CallContext {
   remote: boolean;
+  /** Who the hourly limits count against (see visitorOf). */
+  visitor: string;
 }
 const context = new AsyncLocalStorage<CallContext>();
 
 /** Run `fn` with the caller's trust level visible to tool implementations. */
 export function withCaller<T>(req: Request, fn: () => T): T {
-  return context.run({ remote: isRemote(req) }, fn);
+  return context.run({ remote: isRemote(req), visitor: visitorOf(req) }, fn);
+}
+
+export function callerVisitor(): string {
+  return context.getStore()?.visitor ?? "local";
 }
 
 export function callerIsRemote(): boolean {
@@ -187,8 +193,21 @@ export async function assertPublicRepo(name: string, doFetch: typeof fetch = fet
 // ---------------------------------------------------------------- per-visitor limits
 
 /** Calls per visitor per hour for the tools that spend model credits. */
-const HOURLY_LIMITS: Record<string, number> = { map_repo: 3, check_drift: 6, explain_dependency: 20, trace_flow: 20, why_coverage: 20 };
+const HOURLY_LIMITS: Record<string, number> = { map_repo: 3, check_drift: 6, explain_dependency: 20, trace_flow: 20, why_coverage: 20, v2_scan: 4, v2_analyze: 3, v2_stories: 15 };
 const calls = new Map<string, number[]>();
+
+/**
+ * Who the hourly limits count against. Normally the connecting address (from
+ * Caddy's X-Forwarded-For); behind the workers.dev mirror every visitor shares
+ * Cloudflare's address, so the mirror passes the real one, signed with a secret
+ * only it and this server know. Without the secret the header is ignored.
+ */
+export function visitorOf(req: Request): string {
+  const secret = process.env.CARTOGRAPH_MIRROR_SECRET?.trim();
+  const ip = req.header("x-cartograph-client-ip")?.trim();
+  if (secret && ip && req.header("x-cartograph-mirror") === secret && isIP(ip)) return ip;
+  return req.ip ?? "unknown";
+}
 
 /** Counts one call; false when this visitor is over the hour's limit for this tool. */
 export function takeVisitorCall(visitor: string, tool: string, now = Date.now()): boolean {
@@ -207,14 +226,15 @@ export function takeVisitorCall(visitor: string, tool: string, now = Date.now())
 
 // ---------------------------------------------------------------- cost guard
 
-const MAX_MAPS_PER_DAY = Number(process.env.CARTOGRAPH_MAX_MAPS_PER_DAY ?? 25);
-const mapsByDay = new Map<string, number>();
+/** Full maps (V1) and V2 breakdown runs each have a daily count of their own. */
+const MAX_PER_DAY = { map: Number(process.env.CARTOGRAPH_MAX_MAPS_PER_DAY ?? 25), v2: Number(process.env.CARTOGRAPH_MAX_V2_RUNS_PER_DAY ?? 25) };
+const usedByDay = new Map<string, number>();
 
-/** Count one full (non-cached) agent map against today's budget. */
-export function takeMapBudget(): boolean {
-  const day = new Date().toISOString().slice(0, 10);
-  const used = mapsByDay.get(day) ?? 0;
-  if (used >= MAX_MAPS_PER_DAY) return false;
-  mapsByDay.set(day, used + 1);
+/** Count one full (non-cached) agent run against today's budget for its kind. */
+export function takeMapBudget(kind: keyof typeof MAX_PER_DAY = "map"): boolean {
+  const key = `${new Date().toISOString().slice(0, 10)} ${kind}`;
+  const used = usedByDay.get(key) ?? 0;
+  if (used >= MAX_PER_DAY[kind]) return false;
+  usedByDay.set(key, used + 1);
   return true;
 }

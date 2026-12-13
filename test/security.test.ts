@@ -2,13 +2,13 @@
 // routes, DNS-rebinding/Origin guards, local-folder lockout for remote MCP clients,
 // MCP Events SSRF guard, signed GitHub webhooks.
 import { createHmac } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { makeChaiCommerce } from "./fixtures/v1/repo";
 
 const TOKEN = "test-token-0123456789abcdefghijklmnopqrstuv";
 const tmp = mkdtempSync(path.join(tmpdir(), "cartograph-sec-"));
@@ -66,7 +66,7 @@ const initialize = rpc("initialize", { protocolVersion: "2025-11-25", capabiliti
 
 describe("security", () => {
   beforeAll(async () => {
-    execFileSync("git", ["clone", "-q", path.resolve(__dirname, "../../chai-commerce"), localRepo]);
+    makeChaiCommerce(localRepo);
     server = createApp({ port: 0 }).listen(0);
     await new Promise((r) => server.once("listening", r));
     port = (server.address() as AddressInfo).port;

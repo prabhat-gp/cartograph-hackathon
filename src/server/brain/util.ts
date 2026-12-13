@@ -1,5 +1,6 @@
 import type { CartographEdge, CartographFlow, CartographGraph, CartographNode, Evidence } from "../../shared/graph";
 import { numberLines, type ChangedFile, type RepoFile, type RepoSnapshot } from "../repo";
+import { FileIndex } from "../graph/verify";
 import type { Component, ReaderGroup, ReaderOutput, StructuredNode } from "./schemas";
 
 export const READER_GROUP_TOKENS = 20_000;
@@ -124,6 +125,31 @@ export function mergeComponents(components: Component[]): Component[] {
     } : { ...component, paths: [...new Set(component.paths)] });
   }
   return [...merged.values()];
+}
+
+/**
+ * A reader may only cite the files it was given. Checks every citation against
+ * those files (with the verifier's own matching, so line numbers come out
+ * corrected), keeps the ones that hold up and drops edges left with none. Models
+ * sometimes invent a plausible quote in a file they never saw; without this the
+ * Cartographer builds flows on arrows the verifier then throws away.
+ */
+export function checkReaderEdges(output: ReaderOutput, files: RepoFile[]): { output: ReaderOutput; total: number; kept: number; rejected: string[] } {
+  const index = new FileIndex({ files });
+  let total = 0;
+  let kept = 0;
+  const rejected: string[] = [];
+  const edges = output.edges.flatMap((edge) => {
+    const evidence = edge.evidence.flatMap((item) => {
+      total++;
+      const checked = index.verify(item);
+      if (checked) kept++;
+      else rejected.push(`${item.path}:${item.line} ${item.snippet.trim().slice(0, 80)}`);
+      return checked ? [checked] : [];
+    });
+    return evidence.length ? [{ ...edge, evidence }] : [];
+  });
+  return { output: { ...output, edges }, total, kept, rejected };
 }
 
 export type NumberedReaderEdge = ReaderOutput["edges"][number] & { id: string };

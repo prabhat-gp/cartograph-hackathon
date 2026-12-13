@@ -409,7 +409,6 @@ export function DriftPanel(props: {
   onCheck: () => void;
   reviewing: boolean;
   graph: CartographGraph;
-  demo?: { run: (action: "drift" | "fix") => void; message: string | null };
 }) {
   const { reports } = props;
   const active = reports.find((r) => r.id === props.activeId) ?? reports[0];
@@ -514,22 +513,6 @@ export function DriftPanel(props: {
               </AskButton>
             )}
           </div>
-        </Card>
-      )}
-
-      {props.demo && (
-        <Card className="mt-4 px-4 py-3.5">
-          <div className="text-[13px] font-semibold text-text">Try it: simulate a push</div>
-          <div className="mt-0.5 mb-3 text-[12px] text-muted">Commits to the demo repo, exactly like a developer pushing.</div>
-          <div className="flex gap-2">
-            <Button size="sm" variant="danger" className="flex-1" onClick={() => props.demo!.run("drift")}>
-              Push a bad commit
-            </Button>
-            <Button size="sm" className="flex-1" onClick={() => props.demo!.run("fix")}>
-              Push the fix
-            </Button>
-          </div>
-          {props.demo.message && <div className="mt-2.5 text-[12px] text-muted">{props.demo.message}</div>}
         </Card>
       )}
 

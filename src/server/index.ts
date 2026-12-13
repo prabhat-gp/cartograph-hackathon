@@ -17,8 +17,9 @@ const privateBase = () => (publicUrl() ? `${publicUrl()}${ACCESS_TOKEN ? `/${ACC
 // Drift fan-out: MCP Events subscribers (private links) + optional GitHub
 // commit comment (public: never include the secret prefix there).
 onDrift((report) => {
-  void emitDrift(report, privateBase()).then((n) => n && console.log(`[events] ${report.id} → ${n} subscriber(s)`));
-  void commentOnCommit(report, ACCESS_TOKEN ? undefined : publicUrl());
+  // Neither may take the server down: a network error here is a log line, not a crash.
+  emitDrift(report, privateBase()).then((n) => n && console.log(`[events] ${report.id} → ${n} subscriber(s)`)).catch((err) => console.error("[events] drift fan-out failed:", err));
+  commentOnCommit(report, ACCESS_TOKEN ? undefined : publicUrl()).catch((err) => console.warn("[github] commit comment failed:", err));
 });
 
 loadMeterlessSettings();

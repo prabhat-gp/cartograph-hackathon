@@ -2,6 +2,7 @@
 // drift reports and MCP Events subscriptions. Writes are atomic (tmp + rename)
 // and reads are cached in memory, which is plenty for one Cartograph server.
 import { existsSync, readFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,7 +31,7 @@ function readJson<T>(file: string, fallback: T): T {
 async function writeJson(file: string, value: unknown): Promise<void> {
   cache.set(file, value);
   await mkdir(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
   await writeFile(tmp, JSON.stringify(value, null, 2));
   await rename(tmp, file);
 }
@@ -88,7 +89,8 @@ export async function saveGraph(graph: CartographGraph): Promise<void> {
 
 export function loadGraph(key: string, sha?: string): CartographGraph | undefined {
   const target = sha ?? getRepo(key)?.latestSha;
-  if (!target) return undefined;
+  // The sha can come from a request: it names a file, so it must not be able to leave the graphs folder.
+  if (!target || !/^[\w.-]+$/.test(target) || target.includes("..")) return undefined;
   const file = graphFile(key, target);
   if (!existsSync(file) && !cache.has(file)) return undefined;
   return GraphSchema.parse(readJson<unknown>(file, undefined));

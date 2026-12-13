@@ -6,11 +6,11 @@
 //   /                 the landing page (site/, exported by `npm run build:site`)
 //   /app              the Cartograph UI in a browser (standalone mode)
 //   /api/tools/:name  REST access to the tools (standalone UI, scripts, tests)
+//   /api/v2/…         V2: inventory, feature tree and backlog (src/v2/api.ts)
 //   /hooks/local      review a local repo (called from a git post-commit hook)
 //   /webhooks/github  GitHub push webhooks (public, but HMAC-signed)
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { toNodeHandler } from "@modelcontextprotocol/node";
-import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,15 +25,15 @@ import { resetSponsorStatus, sponsorStatus } from "./status";
 import { SettingsError, connect, currentSettings, detect, disconnect } from "../meterless/settings";
 import { runWhy } from "../agent/run";
 import { SAMPLE_MODE, type Example, findExample, listExamples, replayExample } from "../agent/sample";
-import { ACCESS_TOKEN, hostGuard, isRemote, localOnly, originGuard, takeVisitorCall, withCaller } from "./security";
+import { ACCESS_TOKEN, hostGuard, isRemote, localOnly, originGuard, takeVisitorCall, visitorOf, withCaller } from "./security";
 import { findRepo, getRepo } from "./store";
 import { ToolError, appToolImpls, toolImpls } from "./tools";
+import { v2Router } from "../v2/api";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
 export function createApp(opts: { port: number }): Express {
   /** A scratch clone the standalone UI may commit to ("simulate a push"). Off unless set. */
-  const demoRepo = process.env.CARTOGRAPH_DEMO_REPO ? path.resolve(ROOT, process.env.CARTOGRAPH_DEMO_REPO) : undefined;
 
   const app = express();
   app.disable("x-powered-by");
@@ -78,7 +78,7 @@ export function createApp(opts: { port: number }): Express {
       res.status(404).json({ error: `unknown tool ${name}` });
       return;
     }
-    if (isRemote(req) && !takeVisitorCall(req.ip ?? "unknown", name)) {
+    if (isRemote(req) && !takeVisitorCall(visitorOf(req), name)) {
       res.status(429).json({ error: "You've reached this demo's hourly limit for that action. Saved maps and answers still work; try again later." });
       return;
     }
@@ -91,17 +91,8 @@ export function createApp(opts: { port: number }): Express {
     }
   });
 
-  // Demo: simulate a push to the scratch demo repo (standalone UI buttons).
-  api.post("/api/demo/:action", (req: Request, res: Response) => {
-    const script = { drift: "drift-live-stock.sh", fix: "fix-live-stock.sh" }[String(req.params.action)];
-    if (!demoRepo || !script) {
-      res.status(404).json({ ok: false, output: "Demo pushes are disabled (set CARTOGRAPH_DEMO_REPO)." });
-      return;
-    }
-    execFile(path.join(ROOT, "demo", script), [demoRepo], { env: { ...process.env, CARTOGRAPH_URL: `http://localhost:${opts.port}` } }, (err, stdout, stderr) => {
-      res.json({ ok: !err, output: `${stdout}${stderr}`.trim() || (err ? err.message : "") });
-    });
-  });
+  // V2: inventory, feature tree, completeness gate and backlog (see src/v2/api.ts).
+  api.use("/api/v2", v2Router());
 
   // The explain agents without the UI: JSON in, JSON out. In sample mode the
   // examples replay with no keys; otherwise the run is live.
@@ -123,7 +114,7 @@ export function createApp(opts: { port: number }): Express {
       res.status(400).json({ error: 'send {"repo": "owner/name", "question": "…", "path"?: "file", "line"?: 12}, or {"example": "<id>"} with SAMPLE_MODE=true' });
       return;
     }
-    if (isRemote(req) && !takeVisitorCall(req.ip ?? "unknown", "explain_dependency")) {
+    if (isRemote(req) && !takeVisitorCall(visitorOf(req), "explain_dependency")) {
       res.status(429).json({ error: "Too many runs from this address this hour" });
       return;
     }
@@ -169,7 +160,7 @@ export function createApp(opts: { port: number }): Express {
         runtime = "unconfigured";
       }
     }
-    res.json({ ok: true, runtime, model: runtimeLabel(), subscriptions: subscriptionCount(), demo: !!demoRepo });
+    res.json({ ok: true, runtime, model: runtimeLabel(), subscriptions: subscriptionCount() });
   });
   // The landing page, when it has been built; otherwise straight to the desk.
   const site = path.join(ROOT, "site", "out");
